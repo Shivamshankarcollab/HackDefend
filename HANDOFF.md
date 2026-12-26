@@ -4,7 +4,7 @@
 - **Name:** HackDefend
 - **Problem statement:** "Mobile Evidence Timeline Generator & APK Security, Spyware and Infrastructure Analysis"
 - **Rule:** Do not rebuild or restructure the existing project. Build forward from the current codebase.
-- **Snapshot date:** 2026-12-26 (Domain noise fix and Phase 2 attack story complete; `aapt2`/`apksigner` installation deferred by user).
+- **Snapshot date:** 2026-12-26 (Phase 2 refinements and Phase 3 Streamlit UI complete; `aapt2`/`apksigner` installation deferred by user).
 
 ## Non-Negotiable Rules
 - No hardcoded results in the app.
@@ -18,7 +18,9 @@
 - `eb0f14a` — `fix: establish HackDefend phase 1 evidence safeguards` (21 files changed, +499 / -55)
 - `b1c7814` — `feat: complete phase 1 real APK checks and source locators` (11 files changed, +411 / -19)
 - `a7dfd66` — `fix: skip binary media and separate bundled APK addresses` (5 files changed, +134 / -17)
-- Next commit (`HEAD` after this handoff update): Phase 2 attack story and consistent synthetic data (`backend/app/module3_models.py`, `backend/app/routers/module3.py`, `backend/app/services/attack_story.py`, `sample_data/generate_sample_dump.py`, `tests/test_attack_story.py`, `HANDOFF.md`).
+- `94f66fd` — `feat: add phase 2 attack story and align synthetic dump` (6 files changed, +572 / -78)
+- `e91b2fc` — `fix: sort attack story, label recovered/bundled items, show match basis` (3 files changed, +308 / -131)
+- Next commit (`HEAD` after this handoff update): Phase 3 Streamlit UI (`frontend/app.py`, `frontend/requirements.txt`, `frontend/.streamlit/config.toml`, `HANDOFF.md`).
 - `backend/forensics.db` and `backend/storage/` do not currently exist (no persisted local runtime DB/uploads in the workspace).
 
 ### Layout
@@ -42,12 +44,12 @@
 - `backend/app/services/sqlite_carver.py` — Freelist, unallocated b-tree gap, and freeblock carving; live-row exclusion; URL/phone/epoch extraction; confidence threshold `HIGH_CONFIDENCE = 0.85`.
 - `backend/app/services/deobfuscator.py` — Plain network IOC extraction (URL/IPv4/domain with allowlist) and hex/Base64 decoding.
 - `backend/app/services/apk_analyzer.py` — ZIP inspection (skips binary media suffixes), manifest parsing + `scan_manifest_iocs()`, `DEX` / `ARSCParser` / XML string extraction with fallback warnings, `source_file` on every address, separation of code/manifest (`extracted_iocs`/`deobfuscated_iocs`) from bundled data (`bundled_iocs`/`bundled_deobfuscated_iocs`), certificate extraction via `APK(..., skip_analysis=True)`, risk scoring (code/manifest only, capped at 100), and multi-APK attribution links/clusters (code/manifest only).
-- `backend/app/services/attack_story.py` — Dynamically joins `timeline_events`, `apk_analyses`, and `evidence_files` into a 7-stage attack story (`sms_link`, `dns_lookup`, `app_install`, `app_launch`, `apk_permissions`, `later_otp`, `data_transmission`), citing `source_file` and `source_locator` and marking steps `"recorded"` or `"not confirmed"`. Excludes bundled-data addresses and never claims data was sent without a matching `network_log` event.
+- `backend/app/services/attack_story.py` — Dynamically joins `timeline_events`, `apk_analyses`, and `evidence_files` into chronologically sorted timeline steps (`sms_link`, `dns_lookup`, `app_install`, `app_launch`, `later_otp`, `data_transmission`) plus a separate `app_facts` section (declared permissions, risk score, `match_basis`: `"package name and hash"` or `"package name only"`). Marks deleted-space messages `"recovered"`, live events `"recorded"`, and missing steps `"not confirmed"`. Shows bundled-data addresses that also appear in SMS/DNS labelled `"found in bundled data"` without raising risk score. Includes `raw_payload` for inspecting original records.
 - `backend/app/services/evidence_analysis.py` — Orchestrates hash-verified snapshot carving and APK analysis, recording snapshot integrity failures.
 - `backend/requirements.txt` — `fastapi`, `uvicorn`, `pydantic`, `python-multipart`, `tzdata`, `androguard>=4.1.3,<5`, `cryptography>=46`, `defusedxml`, `loguru`. (No `streamlit` or PDF library installed yet.)
 - `backend/requirements-dev.txt` — `-r requirements.txt`, `pytest>=8,<10`, `starlette>=1.1,<2`, `httpx2>=2,<3`.
 - `pytest.ini` — `testpaths = tests`, `pythonpath = backend .`.
-- `frontend/` — Contains only an empty `.gitkeep` file (0 bytes).
+- `frontend/` — Streamlit UI (`app.py`, `requirements.txt`, `.streamlit/config.toml`) using existing FastAPI endpoints with warm non-blue/non-neon theme. Pages: Attack Story (default), Create Case & Upload, Timeline, APK Findings, Link Graph.
 - `sample_data/generate_sample_dump.py` — Synthetic generator (parameterized `main(output_dir: Path = DEMO_DIR)`).
 - `sample_data/demo_case/` — Gitignored pre-generated synthetic fixtures: `FakeBank_Update.apk` (2935 B), `System_Helper.apk` (2891 B), `dns_logs.csv` (306 B), `filesystem_meta.json` (367 B), `logcat.txt` (416 B), `sms_calls.db` (12288 B).
 - `sample_data/real_apks/` — Gitignored (explicitly listed in `.gitignore`) real open-source F-Droid APKs verified against official `https://f-droid.org/repo/index-v2.json` (which itself matched `entry.json` SHA-256 `6fb4a8ad167e4279d4aba41fb09e58db11fe513c77b00680b68f6d061a2032ff`). Never installed or executed.
@@ -95,7 +97,7 @@
 | `com.trianguloy.urlchecker_47.apk` | `203` (3 PNG noise) | `43` | `165` | `200` | `10` -> `10` |
 
 ### Latest Test Run
-`.venv/bin/pytest -v -ra -s`: **`26 passed in 0.89s`** (0 failed, 0 skipped). Includes `test_binary_media_skipped_and_bundled_addresses_isolated`, `test_manifest_addresses_are_scanned`, 3 real F-Droid APK tests (`fallback=no`, `warnings=[]`), `test_source_locator_saved_and_returned`, `test_source_locator_migration_from_legacy_schema`, and 4 `test_attack_story.py` tests.
+`.venv/bin/pytest -v -ra`: **`27 passed in 0.90s`** (0 failed, 0 skipped). Frontend verified via `.venv/bin/python -m py_compile frontend/app.py` and palette check (zero blue/neon hex colors).
 
 ## Phase 1 Verification & Discrepancies Found
 
@@ -131,5 +133,5 @@
 ## Remaining Plan
 - **Phase 1 note:** `aapt2`/`apksigner` installation was deferred by the user; F-Droid `index-v2.json` corroborates package name, permission count, and signer SHA-256 for all 3 real APKs.
 - **Phase 2:** **Done** (`GET /api/cases/{case_id}/attack-story`, consistent synthetic fixtures using `sync-update.demo-lab.example` and `test.forensics.bankupdate`).
-- **Phase 3:** Build a Streamlit UI using the existing endpoints: upload, timeline, APK findings, attack story, and link graph. **No blue or neon colors.**
+- **Phase 3:** **Done** (`frontend/app.py`, `frontend/requirements.txt`, `frontend/.streamlit/config.toml`; warm earthy palette, zero blue or neon colours; Attack Story default page).
 - **Phase 4:** For each flag show why suspicious, possible innocent reason, and next check. Add PDF report and IOC CSV export.
