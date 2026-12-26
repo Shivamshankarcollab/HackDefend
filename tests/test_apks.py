@@ -78,6 +78,51 @@ def test_manifest_addresses_are_scanned(client, case_path, tmp_path):
     assert ("domain", "org.example.app") not in plain_values
     assert ("ip", "1.2.3.4") not in plain_values
     assert ("url", "http://manifest-b64.evil-ops.net/beacon") in decoded_values
+    assert all(item["source_file"] == "AndroidManifest.xml" for item in analysis["extracted_iocs"])
+    assert all(item["source_file"] == "AndroidManifest.xml" for item in analysis["deobfuscated_iocs"])
+    assert all("C2" not in reason["reason"] and "contacted" not in reason["reason"].lower()
+               for reason in analysis["risk_breakdown"])
+
+
+def test_binary_media_skipped_and_bundled_addresses_isolated(client, case_path, tmp_path):
+    def make_apk(filename: str, package: str):
+        manifest = f"""<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="{package}">
+    <application android:label="{package}"/>
+</manifest>
+"""
+        encoded = base64.b64encode(b"https://bundled-b64.example.org/list").decode()
+        path = tmp_path / filename
+        with ZipFile(path, "w") as archive:
+            archive.writestr("AndroidManifest.xml", manifest.encode("utf-8"))
+            archive.writestr("res/icon.png", b"\x89PNG\r\n\x1a\nrnl.rc http://image-noise.example.org/a")
+            archive.writestr("res/photo.webp", b"RIFFxxxxWEBP c.id x.wa")
+            archive.writestr("assets/sound.mp3", b"ID3 fake.de audio.net")
+            archive.writestr("assets/rules.json", f'{{"domains": ["shared-rule.example.org"], "b64": "{encoded}"}}'.encode())
+        return path
+
+    apk_a = make_apk("app_a.apk", "org.test.appa")
+    apk_b = make_apk("app_b.apk", "org.test.appb")
+    files = []
+    for path in (apk_a, apk_b):
+        files.append(("files", (path.name, path.read_bytes(), "application/octet-stream")))
+    upload = client.post(case_path + "/upload", files=files)
+    assert upload.status_code == 201, upload.text
+    report = client.post(case_path + "/analyze-apks").json()
+    assert report["analyzed_count"] == 2
+    for analysis in report["analyses"]:
+        assert analysis["extracted_iocs"] == []
+        assert analysis["deobfuscated_iocs"] == []
+        assert analysis["risk_score"] == 0
+        bundled = {(item["ioc_type"], item["value"], item["source_file"]) for item in analysis["bundled_iocs"]}
+        assert ("domain", "shared-rule.example.org", "assets/rules.json") in bundled
+        assert not any("image-noise" in item["value"] or item["value"] in {"rnl.rc", "c.id", "x.wa", "fake.de", "audio.net"}
+                       for item in analysis["bundled_iocs"])
+        bundled_dec = {(item["decoded_value"], item["source_file"]) for item in analysis["bundled_deobfuscated_iocs"]}
+        assert ("https://bundled-b64.example.org/list", "assets/rules.json") in bundled_dec
+    attribution = client.get(case_path + "/apk-attribution").json()
+    assert attribution["links"] == []
+    assert attribution["clusters"] == []
 
 
 @pytest.mark.parametrize(
@@ -98,18 +143,28 @@ def test_real_apk_analysis(client, case_path, apk_path):
         pytest.fail(file["issue"])
     analysis, = report["analyses"]
     fallbacks = [warning for warning in analysis["warnings"] if "FALLBACK" in warning]
-    domains = sorted({
+    code_domains = sorted({
         item["value"] for item in analysis["extracted_iocs"] if item["ioc_type"] == "domain"
     } | {
         item["decoded_value"] for item in analysis["deobfuscated_iocs"] if item["ioc_type"] == "domain"
     })
+    bundled_domains = sorted({
+        item["value"] for item in analysis["bundled_iocs"] if item["ioc_type"] == "domain"
+    } | {
+        item["decoded_value"] for item in analysis["bundled_deobfuscated_iocs"] if item["ioc_type"] == "domain"
+    })
+    all_domains = sorted(set(code_domains) | set(bundled_domains))
     certs = [cert["sha256"] for cert in analysis["certificates"]]
+    assert all(item["source_file"] for item in analysis["extracted_iocs"] + analysis["bundled_iocs"])
+    assert all(item["source_file"] for item in analysis["deobfuscated_iocs"] + analysis["bundled_deobfuscated_iocs"])
     print(
         f"{apk_path.name}: analyzed; fallback={'yes' if fallbacks else 'no'}; "
         f"package={analysis['package_name']}; "
         f"permissions={len(analysis['permissions'])}; "
         f"cert_sha256={certs}; "
-        f"domains={domains}; "
+        f"code_manifest_domains={len(code_domains)} {code_domains}; "
+        f"bundled_domains={len(bundled_domains)}; "
+        f"total_unique_domains={len(all_domains)}; "
         f"risk_score={analysis['risk_score']}; "
         f"warnings={analysis['warnings']}"
     )

@@ -8,7 +8,8 @@ from .module3_models import ApkAnalysis, RecoveredArtifact
 ARTIFACT_JSON = ("extracted_timestamps", "extracted_iocs")
 APK_JSON = (
     "certificates", "permissions", "high_risk_permissions", "exported_components",
-    "extracted_iocs", "deobfuscated_iocs", "risk_breakdown", "warnings",
+    "extracted_iocs", "deobfuscated_iocs", "bundled_iocs", "bundled_deobfuscated_iocs",
+    "risk_breakdown", "warnings",
 )
 
 
@@ -60,13 +61,17 @@ def save_apk(connection: sqlite3.Connection, analysis: ApkAnalysis) -> None:
             id, case_id, evidence_file_id, package_name, app_name, version_name,
             min_sdk, target_sdk, cert_sha256, cert_issuer, cert_subject, certificates_json,
             permissions_json, high_risk_permissions_json, exported_components_json,
-            extracted_iocs_json, deobfuscated_iocs_json, risk_score, risk_breakdown_json,
+            extracted_iocs_json, deobfuscated_iocs_json,
+            bundled_iocs_json, bundled_deobfuscated_iocs_json,
+            risk_score, risk_breakdown_json,
             warnings_json, analyzed_at_utc
         ) VALUES (
             :id, :case_id, :evidence_file_id, :package_name, :app_name, :version_name,
             :min_sdk, :target_sdk, :cert_sha256, :cert_issuer, :cert_subject, :certificates,
             :permissions, :high_risk_permissions, :exported_components,
-            :extracted_iocs, :deobfuscated_iocs, :risk_score, :risk_breakdown,
+            :extracted_iocs, :deobfuscated_iocs,
+            :bundled_iocs, :bundled_deobfuscated_iocs,
+            :risk_score, :risk_breakdown,
             :warnings, :analyzed_at_utc
         ) ON CONFLICT(evidence_file_id) DO UPDATE SET
             package_name = excluded.package_name,
@@ -83,6 +88,8 @@ def save_apk(connection: sqlite3.Connection, analysis: ApkAnalysis) -> None:
             exported_components_json = excluded.exported_components_json,
             extracted_iocs_json = excluded.extracted_iocs_json,
             deobfuscated_iocs_json = excluded.deobfuscated_iocs_json,
+            bundled_iocs_json = excluded.bundled_iocs_json,
+            bundled_deobfuscated_iocs_json = excluded.bundled_deobfuscated_iocs_json,
             risk_score = excluded.risk_score,
             risk_breakdown_json = excluded.risk_breakdown_json,
             warnings_json = excluded.warnings_json,

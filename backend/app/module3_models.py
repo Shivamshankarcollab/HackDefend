@@ -10,6 +10,7 @@ from .schemas import EvidenceTrust
 class Indicator(BaseModel, frozen=True):
     ioc_type: Literal["url", "domain", "ip", "phone"]
     value: str
+    source_file: str | None = None
 
 
 class DecodedIndicator(BaseModel, frozen=True):
@@ -17,6 +18,7 @@ class DecodedIndicator(BaseModel, frozen=True):
     encoding_type: Literal["base64", "hex"]
     decoded_value: str
     ioc_type: Literal["url", "domain", "ip", "phone"]
+    source_file: str | None = None
 
 
 class RecoveredTimestamp(BaseModel, frozen=True):
@@ -93,6 +95,8 @@ class ApkAnalysis(EvidenceTrust):
     exported_components: list[ExportedComponent]
     extracted_iocs: list[Indicator]
     deobfuscated_iocs: list[DecodedIndicator]
+    bundled_iocs: list[Indicator] = Field(default_factory=list)
+    bundled_deobfuscated_iocs: list[DecodedIndicator] = Field(default_factory=list)
     risk_score: int = Field(ge=0, le=100)
     risk_breakdown: list[RiskReason]
     warnings: list[str]

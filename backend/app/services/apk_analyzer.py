@@ -72,6 +72,14 @@ MANIFEST_VERSION_ATTRS = frozenset({
     "compileSdkVersionCodename", "platformBuildVersionName",
     "platformBuildVersionCode",
 })
+BINARY_MEDIA_SUFFIXES = frozenset({
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".avif", ".heic", ".heif",
+    ".mp3", ".wav", ".ogg", ".m4a", ".aac", ".flac", ".mid", ".midi",
+    ".mp4", ".webm", ".mkv", ".avi", ".mov", ".3gp",
+    ".ttf", ".otf", ".woff", ".woff2",
+    ".so", ".jar", ".zip", ".gz", ".bz2", ".xz", ".7z", ".pdf",
+    ".db", ".sqlite", ".sqlite3",
+})
 
 
 def is_text_xml(raw: bytes) -> bool:
@@ -213,11 +221,16 @@ def extract_certificates(path: Path, warnings: set[str]) -> list[Certificate]:
     ]
 
 
+def with_source(item: Indicator | DecodedIndicator, source_file: str):
+    return item.model_copy(update={"source_file": source_file})
+
+
 def scan_manifest_iocs(manifest, plain: set[Indicator], decoded: set[DecodedIndicator]) -> None:
+    source_file = "AndroidManifest.xml"
     for element in manifest.iter():
         if element.text and element.text.strip():
-            plain.update(extract_network_iocs(element.text))
-            decoded.update(decode_iocs(element.text))
+            plain.update(with_source(item, source_file) for item in extract_network_iocs(element.text))
+            decoded.update(with_source(item, source_file) for item in decode_iocs(element.text))
         for attr_name, attr_value in element.attrib.items():
             if not attr_value:
                 continue
@@ -227,17 +240,23 @@ def scan_manifest_iocs(manifest, plain: set[Indicator], decoded: set[DecodedIndi
             candidate = attr_value.removeprefix("*.") if local_name == "host" else attr_value
             if not candidate:
                 continue
-            decoded.update(decode_iocs(candidate))
+            decoded.update(with_source(item, source_file) for item in decode_iocs(candidate))
             found = extract_network_iocs(candidate)
             if local_name in MANIFEST_IDENTIFIER_ATTRS:
-                plain.update(item for item in found if item.ioc_type in {"url", "ip"})
+                plain.update(with_source(item, source_file) for item in found if item.ioc_type in {"url", "ip"})
             else:
-                plain.update(found)
+                plain.update(with_source(item, source_file) for item in found)
+
+
+def is_binary_media(name: str) -> bool:
+    return Path(name).suffix.lower() in BINARY_MEDIA_SUFFIXES
 
 
 def monitored_member(info: ZipInfo) -> bool:
     name = info.filename
-    return not info.is_dir() and (
+    if info.is_dir() or is_binary_media(name):
+        return False
+    return (
         DEX_NAME.fullmatch(name) is not None or name == "resources.arsc"
         or name.startswith(("res/", "assets/"))
     )
@@ -256,9 +275,9 @@ def risk_for(
     if any(item.enabled and item.suspicious_actions for item in components):
         risk.append(RiskReason(reason="Enabled exported component handles a sensitive intent", points=12))
     if plain:
-        risk.append(RiskReason(reason="Static network indicators present", points=10))
+        risk.append(RiskReason(reason="Addresses found in code or manifest", points=10))
     for value in sorted({item.decoded_value for item in decoded}):
-        risk.append(RiskReason(reason=f"Decoded network candidate: {value}", points=25))
+        risk.append(RiskReason(reason=f"Encoded address found in code or manifest: {value}", points=25))
     return risk
 
 
@@ -266,6 +285,8 @@ def analyze_apk(path: Path, evidence: EvidenceFile) -> ApkAnalysis:
     warnings = set()
     plain: set[Indicator] = set()
     decoded: set[DecodedIndicator] = set()
+    bundled_plain: set[Indicator] = set()
+    bundled_decoded: set[DecodedIndicator] = set()
     label_resources = {}
     try:
         with ZipFile(path) as archive:
@@ -309,9 +330,11 @@ def analyze_apk(path: Path, evidence: EvidenceFile) -> ApkAnalysis:
                     warnings.add(f"ZIP_MEMBER_UNREADABLE:{entry.filename}")
                     continue
                 read_total += len(raw)
+                target_plain = plain if DEX_NAME.fullmatch(entry.filename) else bundled_plain
+                target_decoded = decoded if DEX_NAME.fullmatch(entry.filename) else bundled_decoded
                 for value in file_strings(raw, entry.filename, warnings):
-                    plain.update(extract_network_iocs(value))
-                    decoded.update(decode_iocs(value))
+                    target_plain.update(with_source(item, entry.filename) for item in extract_network_iocs(value))
+                    target_decoded.update(with_source(item, entry.filename) for item in decode_iocs(value))
                 if entry.filename == "res/values/strings.xml":
                     try:
                         xml = parsed_xml(raw)
@@ -376,8 +399,15 @@ def analyze_apk(path: Path, evidence: EvidenceFile) -> ApkAnalysis:
         permissions=sorted(permissions),
         high_risk_permissions=profiles,
         exported_components=components,
-        extracted_iocs=sorted(plain, key=lambda item: (item.ioc_type, item.value)),
-        deobfuscated_iocs=sorted(decoded, key=lambda item: (item.decoded_value, item.encoding_type, item.encoded_value)),
+        extracted_iocs=sorted(plain, key=lambda item: (item.ioc_type, item.value, item.source_file or "")),
+        deobfuscated_iocs=sorted(
+            decoded, key=lambda item: (item.decoded_value, item.encoding_type, item.encoded_value, item.source_file or "")
+        ),
+        bundled_iocs=sorted(bundled_plain, key=lambda item: (item.ioc_type, item.value, item.source_file or "")),
+        bundled_deobfuscated_iocs=sorted(
+            bundled_decoded,
+            key=lambda item: (item.decoded_value, item.encoding_type, item.encoded_value, item.source_file or ""),
+        ),
         risk_score=min(100, sum(item.points for item in risk)),
         risk_breakdown=risk,
         warnings=sorted(warnings),

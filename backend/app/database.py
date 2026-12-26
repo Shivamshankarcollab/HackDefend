@@ -97,6 +97,8 @@ CREATE TABLE IF NOT EXISTS apk_analyses (
     exported_components_json TEXT NOT NULL,
     extracted_iocs_json TEXT NOT NULL,
     deobfuscated_iocs_json TEXT NOT NULL,
+    bundled_iocs_json TEXT NOT NULL DEFAULT '[]',
+    bundled_deobfuscated_iocs_json TEXT NOT NULL DEFAULT '[]',
     risk_score INTEGER NOT NULL CHECK (risk_score BETWEEN 0 AND 100),
     risk_breakdown_json TEXT NOT NULL,
     warnings_json TEXT NOT NULL,
@@ -144,6 +146,25 @@ class Database:
                 connection.execute("BEGIN IMMEDIATE")
                 try:
                     connection.execute("ALTER TABLE timeline_events ADD COLUMN source_locator TEXT")
+                    connection.execute("COMMIT")
+                except Exception:
+                    connection.execute("ROLLBACK")
+                    raise
+            apk_columns = {
+                row["name"]
+                for row in connection.execute("PRAGMA table_info(apk_analyses)")
+            }
+            missing_apk_columns = [
+                column for column in ("bundled_iocs_json", "bundled_deobfuscated_iocs_json")
+                if column not in apk_columns
+            ]
+            if missing_apk_columns:
+                connection.execute("BEGIN IMMEDIATE")
+                try:
+                    for column in missing_apk_columns:
+                        connection.execute(
+                            f"ALTER TABLE apk_analyses ADD COLUMN {column} TEXT NOT NULL DEFAULT '[]'"
+                        )
                     connection.execute("COMMIT")
                 except Exception:
                     connection.execute("ROLLBACK")
