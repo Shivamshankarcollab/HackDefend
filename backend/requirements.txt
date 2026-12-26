@@ -1,0 +1,9 @@
+fastapi>=0.128,<1
+uvicorn>=0.40,<1
+pydantic>=2.12,<3
+python-multipart>=0.0.26,<1
+tzdata>=2025.1
+androguard>=4.1.3,<5
+cryptography>=46
+defusedxml>=0.7.1,<1
+loguru>=0.7,<1

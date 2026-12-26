@@ -1,0 +1,9 @@
+.DS_Store
+__pycache__/
+*.py[cod]
+.venv/
+backend/forensics.db*
+backend/storage/
+sample_data/*
+!sample_data/.gitkeep
+!sample_data/generate_sample_dump.py

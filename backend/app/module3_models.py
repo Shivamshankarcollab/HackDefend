@@ -1,0 +1,132 @@
+from datetime import datetime
+from typing import Literal
+from uuid import UUID
+
+from pydantic import BaseModel, Field
+
+
+class Indicator(BaseModel, frozen=True):
+    ioc_type: Literal["url", "domain", "ip", "phone"]
+    value: str
+
+
+class DecodedIndicator(BaseModel, frozen=True):
+    encoded_value: str
+    encoding_type: Literal["base64", "hex"]
+    decoded_value: str
+    ioc_type: Literal["url", "domain", "ip", "phone"]
+
+
+class RecoveredTimestamp(BaseModel, frozen=True):
+    raw_timestamp: str
+    detected_format: Literal["unix_sec", "unix_ms"]
+    utc_timestamp_iso: str
+
+
+class RecoveredArtifact(BaseModel):
+    id: UUID
+    case_id: UUID
+    evidence_file_id: UUID
+    source_table_hint: str | None
+    carved_text: str
+    extracted_timestamps: list[RecoveredTimestamp]
+    extracted_iocs: list[Indicator]
+    byte_offset: int
+    confidence: float
+    recovered_at_utc: datetime
+
+
+class EvidenceAnalysisResult(BaseModel):
+    evidence_file_id: UUID
+    filename: str
+    status: Literal["COMPLETED", "SKIPPED"]
+    findings: int = 0
+    issue: str | None = None
+
+
+class CarvingReport(BaseModel):
+    case_id: UUID
+    recovered_count: int
+    timeline_events_added: int
+    files: list[EvidenceAnalysisResult]
+    recovered_items: list[RecoveredArtifact]
+
+
+class Certificate(BaseModel, frozen=True):
+    sha256: str
+    issuer: str
+    subject: str
+
+
+class ExportedComponent(BaseModel):
+    kind: Literal["activity", "activity-alias", "service", "receiver", "provider"]
+    name: str
+    enabled: bool
+    export_basis: Literal["explicit", "intent_filter", "legacy_provider"]
+    permissions: list[str]
+    intent_actions: list[str]
+    suspicious_actions: list[str]
+
+
+class RiskReason(BaseModel):
+    reason: str
+    points: int
+
+
+class ApkAnalysis(BaseModel):
+    id: UUID
+    case_id: UUID
+    evidence_file_id: UUID
+    package_name: str | None
+    app_name: str | None
+    version_name: str | None
+    min_sdk: int | None
+    target_sdk: int | None
+    cert_sha256: str | None
+    cert_issuer: str | None
+    cert_subject: str | None
+    certificates: list[Certificate]
+    permissions: list[str]
+    high_risk_permissions: list[list[str]]
+    exported_components: list[ExportedComponent]
+    extracted_iocs: list[Indicator]
+    deobfuscated_iocs: list[DecodedIndicator]
+    risk_score: int = Field(ge=0, le=100)
+    risk_breakdown: list[RiskReason]
+    warnings: list[str]
+    analyzed_at_utc: datetime
+
+
+class AttributionNode(BaseModel):
+    evidence_file_id: UUID
+    package_name: str | None
+    app_name: str | None
+    risk_score: int
+
+
+class AttributionLink(BaseModel):
+    source: UUID
+    target: UUID
+    shared_cert_sha256: list[str]
+    shared_iocs: list[Indicator]
+    shared_permission_profiles: list[list[str]]
+
+
+class AttributionCluster(BaseModel):
+    id: UUID
+    evidence_file_ids: list[UUID]
+
+
+class AttributionReport(BaseModel):
+    case_id: UUID
+    nodes: list[AttributionNode]
+    links: list[AttributionLink]
+    clusters: list[AttributionCluster]
+
+
+class ApkAnalysisReport(BaseModel):
+    case_id: UUID
+    analyzed_count: int
+    files: list[EvidenceAnalysisResult]
+    analyses: list[ApkAnalysis]
+    attribution: AttributionReport
