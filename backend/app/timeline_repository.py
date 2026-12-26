@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 from uuid import UUID
 
 from .services.time_normalizer import Anomaly, utc_iso
-from .timeline_models import AnomalyReport, SourceType, TimelineEvent, TimelineFilters
+from .timeline_models import AnomalyReport, SourceType, TimelineEvent, TimelineFilters, uses_phone_clock
 
 
 def upsert_event(connection: sqlite3.Connection, event: TimelineEvent) -> None:
@@ -65,6 +65,35 @@ def flag_stream_gaps(connection: sqlite3.Connection, evidence_id: UUID) -> tuple
     return added_flags, newly_flagged_events
 
 
+def stored_event_uses_phone_clock(row: sqlite3.Row) -> bool:
+    source_type = row["source_type"]
+    if source_type != SourceType.SQLITE_CARVED:
+        return uses_phone_clock(source_type)
+    try:
+        payload = json.loads(row["raw_payload"])
+    except json.JSONDecodeError:
+        return False
+    hint = payload.get("source_table_hint") if isinstance(payload, dict) else None
+    return isinstance(hint, str) and uses_phone_clock(source_type, hint)
+
+
+def clear_external_adjustments(connection: sqlite3.Connection) -> None:
+    rows = connection.execute(
+        """
+        SELECT id, source_type, raw_payload FROM timeline_events
+        WHERE adjusted_utc_timestamp_iso IS NOT NULL OR adjusted_ist_timestamp_iso IS NOT NULL
+        """
+    )
+    connection.executemany(
+        """
+        UPDATE timeline_events
+        SET adjusted_utc_timestamp_iso = NULL, adjusted_ist_timestamp_iso = NULL
+        WHERE id = ?
+        """,
+        [(row["id"],) for row in rows if not stored_event_uses_phone_clock(row)],
+    )
+
+
 def list_events(
     connection: sqlite3.Connection, case_id: UUID, filters: TimelineFilters
 ) -> list[TimelineEvent]:
@@ -72,7 +101,7 @@ def list_events(
         "COALESCE(adjusted_utc_timestamp_iso, utc_timestamp_iso)"
         if filters.use_adjusted else "utc_timestamp_iso"
     )
-    conditions = ["case_id = ?"]
+    conditions = ["timeline_events.case_id = ?"]
     parameters = [str(case_id)]
     if filters.source_type:
         conditions.append("source_type = ?")
@@ -95,9 +124,11 @@ def list_events(
 
     rows = connection.execute(
         f"""
-        SELECT * FROM timeline_events
+        SELECT timeline_events.*, evidence_files.integrity_status AS evidence_integrity_status
+        FROM timeline_events
+        JOIN evidence_files ON evidence_files.id = timeline_events.evidence_file_id
         WHERE {' AND '.join(conditions)}
-        ORDER BY {time_column} IS NULL, {time_column}, id
+        ORDER BY {time_column} IS NULL, {time_column}, timeline_events.id
         """,
         parameters,
     )
@@ -113,8 +144,11 @@ def anomaly_report(connection: sqlite3.Connection, case_id: UUID) -> AnomalyRepo
     sources = connection.execute(
         """
         SELECT source_type, count(*) AS events,
-            count(*) FILTER (WHERE json_array_length(anomaly_flags) > 0) AS flagged
-        FROM timeline_events WHERE case_id = ? GROUP BY source_type
+            count(*) FILTER (WHERE json_array_length(anomaly_flags) > 0) AS flagged,
+            count(*) FILTER (WHERE evidence_files.integrity_status = 'TAMPERED') AS untrusted
+        FROM timeline_events
+        JOIN evidence_files ON evidence_files.id = timeline_events.evidence_file_id
+        WHERE timeline_events.case_id = ? GROUP BY source_type
         """,
         (str(case_id),),
     ).fetchall()
@@ -130,6 +164,7 @@ def anomaly_report(connection: sqlite3.Connection, case_id: UUID) -> AnomalyRepo
     return AnomalyReport(
         case_id=case_id,
         total_events=sum(row["events"] for row in sources),
+        untrusted_events=sum(row["untrusted"] for row in sources),
         anomalous_events=sum(row["flagged"] for row in sources),
         anomalies=sum(by_flag.values()),
         by_flag=by_flag,

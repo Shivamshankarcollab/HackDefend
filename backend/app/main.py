@@ -7,6 +7,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from .database import Database
+from .timeline_repository import clear_external_adjustments
 from .routers.cases import router as cases_router
 from .routers.timeline import router as timeline_router
 from .routers.module3 import router as module3_router
@@ -22,11 +23,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.storage_root.mkdir(mode=0o700, parents=True, exist_ok=True)
     app.state.database = Database(data_dir / "forensics.db")
     app.state.database.initialize()
+    with app.state.database.write() as connection:
+        clear_external_adjustments(connection)
     yield
 
 
 app = FastAPI(
-    title="Android Digital Forensics & Malware Investigation Platform",
+    title="HackDefend",
     version="0.3.0",
     lifespan=lifespan,
 )

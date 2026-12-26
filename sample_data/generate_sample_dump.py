@@ -244,8 +244,8 @@ def write_apk(path: Path, signer: tuple[rsa.RSAPrivateKey, x509.Certificate], *,
             archive.writestr(member, content)
 
 
-def main() -> None:
-    DEMO_DIR.mkdir(parents=True, exist_ok=True)
+def main(output_dir: Path = DEMO_DIR) -> None:
+    output_dir.mkdir(parents=True, exist_ok=True)
     signer = fixture_signer()
     generators = {
         "sms_calls.db": write_device_db,
@@ -255,13 +255,13 @@ def main() -> None:
         "FakeBank_Update.apk": lambda path: write_apk(path, signer, bank=True),
         "System_Helper.apk": lambda path: write_apk(path, signer, bank=False),
     }
-    with TemporaryDirectory(prefix=".generate-", dir=DEMO_DIR) as temporary:
+    with TemporaryDirectory(prefix=".generate-", dir=output_dir) as temporary:
         stage = Path(temporary)
         for filename, generate in generators.items():
             generate(stage / filename)
         for filename in generators:
-            (stage / filename).replace(DEMO_DIR / filename)
-            print(DEMO_DIR / filename)
+            (stage / filename).replace(output_dir / filename)
+            print(output_dir / filename)
 
 
 if __name__ == "__main__":

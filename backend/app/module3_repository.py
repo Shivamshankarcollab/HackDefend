@@ -33,8 +33,11 @@ def save_recovered(connection: sqlite3.Connection, artifact: RecoveredArtifact) 
 def list_recovered(connection: sqlite3.Connection, case_id: UUID) -> list[RecoveredArtifact]:
     rows = connection.execute(
         """
-        SELECT * FROM recovered_artifacts WHERE case_id = ?
-        ORDER BY evidence_file_id, byte_offset, id
+        SELECT recovered_artifacts.*, evidence_files.integrity_status AS evidence_integrity_status
+        FROM recovered_artifacts
+        JOIN evidence_files ON evidence_files.id = recovered_artifacts.evidence_file_id
+        WHERE recovered_artifacts.case_id = ?
+        ORDER BY recovered_artifacts.evidence_file_id, byte_offset, recovered_artifacts.id
         """,
         (str(case_id),),
     )
@@ -91,7 +94,13 @@ def save_apk(connection: sqlite3.Connection, analysis: ApkAnalysis) -> None:
 
 def list_apks(connection: sqlite3.Connection, case_id: UUID) -> list[ApkAnalysis]:
     rows = connection.execute(
-        "SELECT * FROM apk_analyses WHERE case_id = ? ORDER BY risk_score DESC, evidence_file_id",
+        """
+        SELECT apk_analyses.*, evidence_files.integrity_status AS evidence_integrity_status
+        FROM apk_analyses
+        JOIN evidence_files ON evidence_files.id = apk_analyses.evidence_file_id
+        WHERE apk_analyses.case_id = ?
+        ORDER BY risk_score DESC, apk_analyses.evidence_file_id
+        """,
         (str(case_id),),
     )
     analyses = []

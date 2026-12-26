@@ -3,7 +3,7 @@ from enum import StrEnum
 from typing import Annotated, Any
 from uuid import UUID
 
-from pydantic import BaseModel, StringConstraints
+from pydantic import BaseModel, StringConstraints, computed_field
 
 
 ShortText = Annotated[
@@ -25,6 +25,15 @@ class FileType(StrEnum):
 class IntegrityStatus(StrEnum):
     VERIFIED = "VERIFIED"
     TAMPERED = "TAMPERED"
+
+
+class EvidenceTrust(BaseModel):
+    evidence_integrity_status: IntegrityStatus
+
+    @computed_field
+    @property
+    def trusted(self) -> bool:
+        return self.evidence_integrity_status == IntegrityStatus.VERIFIED
 
 
 class VerificationIssue(StrEnum):

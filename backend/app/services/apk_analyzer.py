@@ -59,8 +59,12 @@ TOTAL_LIMIT = 96 * 1024 * 1024
 SIGNATURE_ARCHIVE_LIMIT = 256 * 1024 * 1024
 
 
+def is_text_xml(raw: bytes) -> bool:
+    return raw.lstrip().startswith(b"<") or raw.startswith((b"\xef\xbb\xbf", b"\xff\xfe", b"\xfe\xff"))
+
+
 def parsed_xml(raw: bytes):
-    if raw.lstrip().startswith(b"<") or raw.startswith((b"\xef\xbb\xbf", b"\xff\xfe", b"\xfe\xff")):
+    if is_text_xml(raw):
         return fromstring(raw)
     return AXMLPrinter(raw).get_xml_obj()
 
@@ -242,7 +246,10 @@ def analyze_apk(path: Path, evidence: EvidenceFile) -> ApkAnalysis:
                 manifest_info = archive.getinfo("AndroidManifest.xml")
                 if manifest_info.file_size > 2 * 1024 * 1024:
                     raise ArtifactError("MANIFEST_TOO_LARGE")
-                manifest = parsed_xml(archive.read(manifest_info))
+                raw_manifest = archive.read(manifest_info)
+                if is_text_xml(raw_manifest):
+                    warnings.add("MANIFEST_TEXT_XML_FALLBACK")
+                manifest = parsed_xml(raw_manifest)
                 if manifest is None or manifest.tag != "manifest":
                     raise ArtifactError("INVALID_ANDROID_MANIFEST")
             except ArtifactError:
@@ -318,6 +325,7 @@ def analyze_apk(path: Path, evidence: EvidenceFile) -> ApkAnalysis:
         id=uuid5(evidence.id, "apk-analysis"),
         case_id=evidence.case_id,
         evidence_file_id=evidence.id,
+        evidence_integrity_status=evidence.integrity_status,
         package_name=package,
         app_name=name,
         version_name=manifest.get(ANDROID + "versionName"),
@@ -356,6 +364,7 @@ def attribution(case_id: UUID, analyses: list[ApkAnalysis]) -> AttributionReport
         AttributionNode(
             evidence_file_id=item.evidence_file_id, package_name=item.package_name,
             app_name=item.app_name, risk_score=item.risk_score,
+            evidence_integrity_status=item.evidence_integrity_status,
         ) for item in analyses
     ]
     signals = [
@@ -364,6 +373,7 @@ def attribution(case_id: UUID, analyses: list[ApkAnalysis]) -> AttributionReport
         for item in analyses
     ]
     links = []
+    trusted_ids = {node.evidence_file_id for node in nodes if node.trusted}
     neighbors: dict[UUID, set[UUID]] = {}
     for left, node in enumerate(nodes):
         source = node.evidence_file_id
@@ -375,6 +385,7 @@ def attribution(case_id: UUID, analyses: list[ApkAnalysis]) -> AttributionReport
                     source=source, target=target, shared_cert_sha256=sorted(certs),
                     shared_iocs=sorted(iocs, key=lambda item: (item.ioc_type, item.value)),
                     shared_permission_profiles=[list(profile) for profile in sorted(profiles)],
+                    trusted=source in trusted_ids and target in trusted_ids,
                 ))
                 neighbors.setdefault(source, set()).add(target)
                 neighbors.setdefault(target, set()).add(source)
@@ -395,5 +406,6 @@ def attribution(case_id: UUID, analyses: list[ApkAnalysis]) -> AttributionReport
         members = sorted(cluster)
         clusters.append(AttributionCluster(
             id=uuid5(case_id, ":".join(map(str, members))), evidence_file_ids=members,
+            trusted=cluster <= trusted_ids,
         ))
     return AttributionReport(case_id=case_id, nodes=nodes, links=links, clusters=clusters)

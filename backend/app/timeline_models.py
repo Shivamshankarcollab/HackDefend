@@ -10,11 +10,12 @@ from pydantic import (
     Field,
     StrictInt,
     StringConstraints,
+    computed_field,
     field_validator,
     model_validator,
 )
 
-from .schemas import ShortText
+from .schemas import EvidenceTrust, ShortText
 from .services.time_normalizer import Anomaly, TimestampFormat
 
 
@@ -29,6 +30,16 @@ class SourceType(StrEnum):
     FILESYSTEM = "filesystem"
     GENERIC_CSV = "generic_csv"
     GENERIC_JSON = "generic_json"
+
+
+PHONE_CLOCK_SOURCES = frozenset({SourceType.SMS, SourceType.CALL_LOG, SourceType.BROWSER, SourceType.LOGCAT})
+PHONE_CLOCK_TABLES = frozenset({"sms", "calls", "history", "urls", "visits"})
+
+
+def uses_phone_clock(source_type: SourceType | str, table_hint: str | None = None) -> bool:
+    if source_type == SourceType.SQLITE_CARVED:
+        return table_hint is not None and table_hint.casefold() in PHONE_CLOCK_TABLES
+    return source_type in PHONE_CLOCK_SOURCES
 
 
 class ParseOptions(BaseModel):
@@ -67,7 +78,7 @@ class TimelineFilters(BaseModel):
         return self
 
 
-class TimelineEvent(BaseModel):
+class TimelineEvent(EvidenceTrust):
     id: UUID
     case_id: UUID
     evidence_file_id: UUID
@@ -86,7 +97,7 @@ class TimelineEvent(BaseModel):
     raw_payload: str
 
 
-class ArtifactParseResult(BaseModel):
+class ArtifactParseResult(EvidenceTrust):
     evidence_file_id: UUID
     filename: str
     status: str
@@ -125,3 +136,9 @@ class AnomalyReport(BaseModel):
     anomalies: int
     by_flag: dict[Anomaly, int]
     by_source: dict[SourceType, int]
+    untrusted_events: int
+
+    @computed_field
+    @property
+    def trusted(self) -> bool:
+        return self.untrusted_events == 0

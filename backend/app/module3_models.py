@@ -4,6 +4,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+from .schemas import EvidenceTrust
+
 
 class Indicator(BaseModel, frozen=True):
     ioc_type: Literal["url", "domain", "ip", "phone"]
@@ -23,7 +25,7 @@ class RecoveredTimestamp(BaseModel, frozen=True):
     utc_timestamp_iso: str
 
 
-class RecoveredArtifact(BaseModel):
+class RecoveredArtifact(EvidenceTrust):
     id: UUID
     case_id: UUID
     evidence_file_id: UUID
@@ -36,7 +38,7 @@ class RecoveredArtifact(BaseModel):
     recovered_at_utc: datetime
 
 
-class EvidenceAnalysisResult(BaseModel):
+class EvidenceAnalysisResult(EvidenceTrust):
     evidence_file_id: UUID
     filename: str
     status: Literal["COMPLETED", "SKIPPED"]
@@ -73,7 +75,7 @@ class RiskReason(BaseModel):
     points: int
 
 
-class ApkAnalysis(BaseModel):
+class ApkAnalysis(EvidenceTrust):
     id: UUID
     case_id: UUID
     evidence_file_id: UUID
@@ -97,7 +99,7 @@ class ApkAnalysis(BaseModel):
     analyzed_at_utc: datetime
 
 
-class AttributionNode(BaseModel):
+class AttributionNode(EvidenceTrust):
     evidence_file_id: UUID
     package_name: str | None
     app_name: str | None
@@ -110,11 +112,13 @@ class AttributionLink(BaseModel):
     shared_cert_sha256: list[str]
     shared_iocs: list[Indicator]
     shared_permission_profiles: list[list[str]]
+    trusted: bool
 
 
 class AttributionCluster(BaseModel):
     id: UUID
     evidence_file_ids: list[UUID]
+    trusted: bool
 
 
 class AttributionReport(BaseModel):

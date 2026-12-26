@@ -1,6 +1,6 @@
-# Android Digital Forensics & Malware Investigation Platform
+# HackDefend
 
-The backend provides case management, evidence ingestion, SHA-256 integrity checks, chain-of-custody logging, a unified forensic timeline, SQLite deleted-data recovery, and static APK analysis with case-wide correlation.
+HackDefend is an Android forensics and malware investigation backend. It provides case management, evidence ingestion, SHA-256 integrity checks, chain-of-custody logging, a unified forensic timeline, SQLite deleted-data recovery, and static APK analysis with case-wide correlation.
 
 | Directory | Purpose |
 | --- | --- |
@@ -50,6 +50,21 @@ Verification preserves the original SHA-256 hash and records the latest status. 
 This foundation is intended for local use. Operator labels are self-reported, file permissions can be overridden by privileged users, and the SQLite audit log can be changed by anyone with direct write access to the database. An abrupt process exit before the upload transaction commits can leave unindexed files in storage.
 
 
+### Trust in derived findings
+
+Timeline events, recovered records, and APK findings show `evidence_integrity_status` and `trusted`. Evidence that fails verification makes its existing findings untrusted. A failed source check while parsing or analyzing also updates integrity status when the source is missing, unreadable, mislocated, or fails the hash check. Findings remain available for review. APK graph edges and clusters are untrusted when any member APK is untrusted. The anomaly summary identifies how many events are untrusted and marks the overall summary accordingly. When the original bytes are restored, run integrity verification to re-establish trust. Audit entries keep their historical meaning.
+
+## Tests
+
+From the project root, in the virtual environment:
+
+```sh
+python -m pip install -r backend/requirements-dev.txt
+python -m pytest -ra
+```
+
+The suite generates its own synthetic evidence in a temporary directory. The real APK check scans `sample_data/real_apks/` for local APK files and is skipped when there are none. Use `python -m pytest -ra -s tests/test_apks.py` to display the per-APK analyzer result and fallback diagnostics.
+
 ## Step 2 · Timeline and clock skew in Swagger UI
 
 From the project root, generate the synthetic dump after installing the backend requirements.
@@ -93,7 +108,7 @@ Clock skew body
 - To disambiguate numeric timestamps, use columns such as `timestamp_ms`, `timestamp_sec`, or `webkit_us`. Known Android and Chromium columns have format hints. Other numeric values use magnitude to distinguish seconds, milliseconds, and modern WebKit timestamps.
 - Offset-free timestamps use the requested IANA timezone, which defaults to UTC, and receive `AMBIGUOUS_TZ`. Yearless logcat uses `fallback_year` or the evidence upload year in that timezone. An in-file December-to-January transition advances the year. Invalid timestamps stay in the timeline with null date fields and sort last. `raw_timestamp` retains the input token, including JSON numeric precision. `raw_payload` is a JSON string containing the original record or logcat line.
 - Future-time checks use each file's upload time. A gap greater than two hours flags the later event within a single logcat, DNS, or network stream in an artifact. These flags guide investigation and require corroboration.
-- The offset is case-wide, including external DNS rows. Anomaly flags use normalized time. Timeline filters are inclusive and use normalized UTC by default. With `use_adjusted=true`, sorting and time-range filters use adjusted UTC where available. Parsing and skew updates serialize database writes while normal API reads remain available.
+- The saved offset applies to SMS, call logs, browser history, and logcat, plus SQLite-carved rows attributed to a supported phone table. DNS, network, generic, and filesystem records without phone clock provenance use normalized time. Earlier external adjustments are cleared at startup. Anomaly flags use normalized time. Timeline filters are inclusive and use normalized UTC by default. With `use_adjusted=true`, sorting and time-range filters use adjusted UTC where available. Parsing and skew updates serialize database writes while normal API reads remain available.
 
 
 ## Step 3 · SQLite recovery and APK analysis in Swagger UI

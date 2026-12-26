@@ -4,7 +4,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from .database import utc_now
-from .schemas import AuditAction, AuditLog, Case, CaseCreate, EvidenceFile
+from .schemas import AuditAction, AuditLog, Case, CaseCreate, EvidenceFile, IntegrityStatus
 
 
 def record_audit(
@@ -22,6 +22,24 @@ def record_audit(
         """,
         (str(uuid4()), str(case_id), action, json.dumps(details), actor, timestamp),
     )
+
+
+def record_snapshot_integrity_failure(
+    connection: sqlite3.Connection, evidence: EvidenceFile, actor: str, issue: str
+) -> None:
+    updated = connection.execute(
+        """
+        UPDATE evidence_files SET integrity_status = ?
+        WHERE id = ? AND case_id = ? AND integrity_status <> ?
+        """,
+        (IntegrityStatus.TAMPERED, str(evidence.id), str(evidence.case_id), IntegrityStatus.TAMPERED),
+    )
+    if updated.rowcount:
+        record_audit(
+            connection, evidence.case_id, AuditAction.INTEGRITY_CHECK_FAILED, actor,
+            {"evidence_file_id": str(evidence.id), "issue": issue, "check": "analysis_snapshot"},
+            utc_now(),
+        )
 
 
 def create_case(connection: sqlite3.Connection, data: CaseCreate) -> Case:
