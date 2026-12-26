@@ -20,7 +20,8 @@
 - `a7dfd66` — `fix: skip binary media and separate bundled APK addresses` (5 files changed, +134 / -17)
 - `94f66fd` — `feat: add phase 2 attack story and align synthetic dump` (6 files changed, +572 / -78)
 - `e91b2fc` — `fix: sort attack story, label recovered/bundled items, show match basis` (3 files changed, +308 / -131)
-- Next commit (`HEAD` after this handoff update): Phase 3 Streamlit UI (`frontend/app.py`, `frontend/requirements.txt`, `frontend/.streamlit/config.toml`, `HANDOFF.md`).
+- `388fd53` — `feat: add phase 3 Streamlit UI with warm non-blue theme` (4 files changed, +650 / -6)
+- Next commit (`HEAD` after this handoff update): UI bugfix + `AppTest` suite (`frontend/app.py`, `tests/test_frontend.py`, `HANDOFF.md`).
 - `backend/forensics.db` and `backend/storage/` do not currently exist (no persisted local runtime DB/uploads in the workspace).
 
 ### Layout
@@ -97,7 +98,7 @@
 | `com.trianguloy.urlchecker_47.apk` | `203` (3 PNG noise) | `43` | `165` | `200` | `10` -> `10` |
 
 ### Latest Test Run
-`.venv/bin/pytest -v -ra`: **`27 passed in 0.90s`** (0 failed, 0 skipped). Frontend verified via `.venv/bin/python -m py_compile frontend/app.py` and palette check (zero blue/neon hex colors).
+`.venv/bin/pytest -v -ra`: **`29 passed in 3.04s`** (0 failed, 0 skipped). Includes `tests/test_frontend.py` using `streamlit.testing.v1.AppTest` against a live `uvicorn` backend (opens all 5 pages, clicks all 5 action buttons, asserts zero exceptions and zero `DeltaGenerator` text, checks APK-only timeline guidance using `sample_data/real_apks/com.dosse.speedtest_9.apk`, and verifies `APK Findings` displays `com.dosse.speedtest`). Live CLI check with `uvicorn` + `streamlit run --server.headless true` also passed (`200 ok`).
 
 ## Phase 1 Verification & Discrepancies Found
 

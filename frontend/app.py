@@ -357,13 +357,30 @@ def render_case_upload_page(api_url: str, case_id: str | None) -> str | None:
             json_body={"fallback_year": int(fallback_year), "naive_timezone": naive_tz.strip() or "UTC"},
             headers=headers,
         )
-        st.success(f"Parsed {res['parsed_events']} events ({res['anomalies']} flags).") if ok else st.error(res)
+        if ok:
+            files = res.get("files", [])
+            apk_only = bool(files) and all(
+                item.get("filename", "").lower().endswith(".apk") and item.get("status") == "SKIPPED"
+                for item in files
+            )
+            if apk_only:
+                st.info("This case contains only APK files. APKs have no timeline records. Use 'Analyze APKs' instead.")
+            else:
+                st.success(f"Parsed {res['parsed_events']} events ({res['anomalies']} flags).")
+        else:
+            st.error(res)
     if col2.button("Recover deleted SQLite rows"):
         ok, res = api_request("POST", f"/api/cases/{case_id}/carve-deleted", api_url=api_url, headers=headers)
-        st.success(f"Recovered {res['recovered_count']} item(s); added {res['timeline_events_added']} timeline event(s).") if ok else st.error(res)
+        if ok:
+            st.success(f"Recovered {res['recovered_count']} item(s); added {res['timeline_events_added']} timeline event(s).")
+        else:
+            st.error(res)
     if col3.button("Analyze APKs"):
         ok, res = api_request("POST", f"/api/cases/{case_id}/analyze-apks", api_url=api_url, headers=headers)
-        st.success(f"Analyzed {res['analyzed_count']} APK(s).") if ok else st.error(res)
+        if ok:
+            st.success(f"Analyzed {res['analyzed_count']} APK(s).")
+        else:
+            st.error(res)
     if col4.button("Verify file hashes"):
         ok, res = api_request("POST", f"/api/cases/{case_id}/verify-integrity", api_url=api_url, headers=headers)
         if ok:
@@ -385,7 +402,10 @@ def render_case_upload_page(api_url: str, case_id: str | None) -> str | None:
                 "POST", f"/api/cases/{case_id}/clock-skew", api_url=api_url,
                 json_body={"clock_skew_offset_seconds": int(offset), "anchor_note": note, "actor": skew_actor},
             )
-            st.success(f"Updated clock skew ({res['adjusted_events']} phone-clock events adjusted).") if ok else st.error(res)
+            if ok:
+                st.success(f"Updated clock skew ({res['adjusted_events']} phone-clock events adjusted).")
+            else:
+                st.error(res)
 
     st.subheader("Uploaded evidence")
     ok, evidence = api_request("GET", f"/api/cases/{case_id}/evidence", api_url=api_url)
