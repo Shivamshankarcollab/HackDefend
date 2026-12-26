@@ -147,12 +147,11 @@ class StoryStep(BaseModel):
         "dns_lookup",
         "app_install",
         "app_launch",
-        "apk_permissions",
         "later_otp",
         "data_transmission",
     ]
     title: str
-    status: Literal["recorded", "not confirmed"]
+    status: Literal["recorded", "recovered", "not confirmed"]
     timestamp_utc: str | None = None
     timestamp_ist: str | None = None
     source_file: str | None = None
@@ -160,8 +159,27 @@ class StoryStep(BaseModel):
     evidence_file_id: UUID | None = None
     event_id: UUID | None = None
     matched_domain: str | None = None
+    address_origin: Literal["code or manifest", "found in bundled data"] | None = None
     matched_package: str | None = None
+    match_basis: Literal["package name and hash", "package name only"] | None = None
     trusted: bool | None = None
+    raw_payload: str | None = None
+    details: str
+
+
+class AppFact(BaseModel):
+    evidence_file_id: UUID
+    source_file: str | None = None
+    source_locator: str = "AndroidManifest.xml"
+    package_name: str | None = None
+    app_name: str | None = None
+    permissions: list[str] = Field(default_factory=list)
+    high_risk_permissions: list[list[str]] = Field(default_factory=list)
+    risk_score: int = Field(default=0, ge=0, le=100)
+    matched_domains: list[str] = Field(default_factory=list)
+    bundled_matched_domains: list[str] = Field(default_factory=list)
+    match_basis: Literal["package name and hash", "package name only"] | None = None
+    trusted: bool
     details: str
 
 
@@ -170,5 +188,7 @@ class AttackStoryReport(BaseModel):
     trusted: bool
     matched_packages: list[str]
     matched_domains: list[str]
+    bundled_matched_domains: list[str] = Field(default_factory=list)
     steps: list[StoryStep]
+    app_facts: list[AppFact] = Field(default_factory=list)
     notes: list[str]
