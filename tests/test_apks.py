@@ -1,4 +1,6 @@
+import base64
 from pathlib import Path
+from zipfile import ZipFile
 
 import pytest
 
@@ -43,6 +45,41 @@ def test_truncated_apk_is_reported(client, case_path, sample_dump):
     print(f'Synthetic truncated APK: {failure["issue"]}')
 
 
+def test_manifest_addresses_are_scanned(client, case_path, tmp_path):
+    encoded = base64.b64encode(b"http://manifest-b64.evil-ops.net/beacon").decode()
+    manifest = f"""<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.example.app" android:versionName="1.2.3.4" android:versionCode="4">
+    <application android:label="Manifest Scan Test">
+        <meta-data android:name="endpoint" android:value="https://manifest-meta.evil-ops.net/api"/>
+        <meta-data android:name="encoded" android:value="{encoded}"/>
+        <activity android:name="org.example.app.MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <data android:scheme="https" android:host="*.manifest-host.evil-ops.net"/>
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
+"""
+    apk_path = tmp_path / "manifest_iocs.apk"
+    with ZipFile(apk_path, "w") as archive:
+        archive.writestr("AndroidManifest.xml", manifest.encode("utf-8"))
+    with apk_path.open("rb") as stream:
+        upload = client.post(case_path + "/upload", files={"files": (apk_path.name, stream, "application/octet-stream")})
+    assert upload.status_code == 201, upload.text
+    report = client.post(case_path + "/analyze-apks").json()
+    analysis, = report["analyses"]
+    plain_values = {(item["ioc_type"], item["value"]) for item in analysis["extracted_iocs"]}
+    decoded_values = {(item["ioc_type"], item["decoded_value"]) for item in analysis["deobfuscated_iocs"]}
+    assert ("url", "https://manifest-meta.evil-ops.net/api") in plain_values
+    assert ("domain", "manifest-meta.evil-ops.net") in plain_values
+    assert ("domain", "manifest-host.evil-ops.net") in plain_values
+    assert ("domain", "org.example.app") not in plain_values
+    assert ("ip", "1.2.3.4") not in plain_values
+    assert ("url", "http://manifest-b64.evil-ops.net/beacon") in decoded_values
+
+
 @pytest.mark.parametrize(
     "apk_path",
     REAL_APKS or [pytest.param(None, marks=pytest.mark.skip(reason="No APK files in sample_data/real_apks/"))],
@@ -61,5 +98,20 @@ def test_real_apk_analysis(client, case_path, apk_path):
         pytest.fail(file["issue"])
     analysis, = report["analyses"]
     fallbacks = [warning for warning in analysis["warnings"] if "FALLBACK" in warning]
-    print(f"{apk_path.name}: analyzed; fallback={'yes' if fallbacks else 'no'}; warnings={analysis['warnings']}")
+    domains = sorted({
+        item["value"] for item in analysis["extracted_iocs"] if item["ioc_type"] == "domain"
+    } | {
+        item["decoded_value"] for item in analysis["deobfuscated_iocs"] if item["ioc_type"] == "domain"
+    })
+    certs = [cert["sha256"] for cert in analysis["certificates"]]
+    print(
+        f"{apk_path.name}: analyzed; fallback={'yes' if fallbacks else 'no'}; "
+        f"package={analysis['package_name']}; "
+        f"permissions={len(analysis['permissions'])}; "
+        f"cert_sha256={certs}; "
+        f"domains={domains}; "
+        f"risk_score={analysis['risk_score']}; "
+        f"warnings={analysis['warnings']}"
+    )
     assert analysis["package_name"]
+    assert not fallbacks, f"Fallback parser used for {apk_path.name}: {fallbacks}"

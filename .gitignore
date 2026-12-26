@@ -8,3 +8,4 @@ backend/storage/
 sample_data/*
 !sample_data/.gitkeep
 !sample_data/generate_sample_dump.py
+sample_data/real_apks/

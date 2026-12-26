@@ -100,6 +100,7 @@ class ParsedRecord:
     summary: str
     raw_timestamp: str | None
     raw_payload: str
+    source_locator: str = ""
     numeric_hint: TimestampFormat | None = None
     created_at: str | None = None
     modified_at: str | None = None
@@ -150,6 +151,7 @@ def record_from_row(
     *,
     table: str | None = None,
     browser_url: str = "",
+    source_locator: str = "",
 ) -> ParsedRecord:
     fields = {key.strip().casefold(): value for key, value in row.items()}
     if table is None:
@@ -221,6 +223,7 @@ def record_from_row(
     summary = summary or " ".join(part for part in (event_type, target) if part)
     return ParsedRecord(
         locator, source, event_type, actor, target, summary, timestamp, encode_payload(row),
+        source_locator or locator,
         hints.get(selected) if selected else None,
         first_text(fields, "created_at") or None,
         first_text(fields, "modified_at") or None,
@@ -251,20 +254,35 @@ def sqlite_records(path: Path, filename: str) -> Iterator[ParsedRecord]:
             and "url" in columns["visits"]
             and {"id", "url"}.issubset(columns.get("urls", set()))
         )
+        table_sql = {
+            row["name"].casefold(): (row["sql"] or "")
+            for row in connection.execute("SELECT name, sql FROM sqlite_schema WHERE type = 'table'")
+        }
         for table, source in SQLITE_SOURCES.items():
             if table not in supported or (table == "urls" and use_visits):
                 continue
-            for index, row in enumerate(connection.execute(f'SELECT * FROM "{table}"')):
+            has_rowid = "without rowid" not in table_sql.get(table, "").casefold()
+            cursor = connection.execute(
+                f'SELECT rowid, * FROM "{table}"' if has_rowid else f'SELECT * FROM "{table}"'
+            )
+            column_names = [column[0] for column in cursor.description[1 if has_rowid else 0:]]
+            for index, raw_row in enumerate(cursor):
+                if has_rowid:
+                    row_dict = dict(zip(column_names, raw_row[1:]))
+                    source_locator = f"{table}:rowid:{raw_row[0]}"
+                else:
+                    row_dict = dict(zip(column_names, raw_row))
+                    source_locator = f"{table}:row:{index + 1}"
                 browser_url = ""
                 if table == "visits" and link_urls:
                     linked = connection.execute(
-                        "SELECT url FROM urls WHERE id = ? LIMIT 1", (row["url"],)
+                        "SELECT url FROM urls WHERE id = ? LIMIT 1", (row_dict["url"],)
                     ).fetchone()
                     if linked and linked["url"] is not None:
                         browser_url = raw_value(linked["url"])
                 yield record_from_row(
-                    dict(row), f"{table}:{index}", source, filename,
-                    table=table, browser_url=browser_url,
+                    row_dict, f"{table}:{index}", source, filename,
+                    table=table, browser_url=browser_url, source_locator=source_locator,
                 )
 
 
@@ -279,34 +297,41 @@ def csv_records(path: Path, filename: str) -> Iterator[ParsedRecord]:
                 continue
             if len(values) != len(headers):
                 raise ValueError("CSV row has the wrong number of columns")
-            yield record_from_row(dict(zip(headers, values)), str(index), SourceType.GENERIC_CSV, filename)
+            yield record_from_row(
+                dict(zip(headers, values)), str(index), SourceType.GENERIC_CSV, filename,
+                source_locator=f"line:{reader.line_num}",
+            )
 
 
-def json_rows(path: Path, filename: str) -> Iterator[Any]:
+def json_rows(path: Path, filename: str) -> Iterator[tuple[str, Any]]:
     with path.open(encoding="utf-8-sig") as data:
         if Path(filename).suffix in {".jsonl", ".ndjson"}:
-            for line in data:
+            for line_number, line in enumerate(data, start=1):
                 if line.strip():
-                    yield JSON_DECODER.decode(line)
+                    yield f"line:{line_number}", JSON_DECODER.decode(line)
             return
         document = JSON_DECODER.decode(data.read())
         if isinstance(document, list):
-            yield from document
+            for index, item in enumerate(document):
+                yield f"record:{index + 1}", item
         elif isinstance(document, dict):
             for key in ("events", "records", "logs", "entries", "items", "data"):
                 if isinstance(document.get(key), list):
-                    yield from document[key]
+                    for index, item in enumerate(document[key]):
+                        yield f"record:{index + 1}", item
                     return
-            yield document
+            yield "record:1", document
         else:
             raise ValueError("JSON logs need an object or an array of objects")
 
 
 def json_records(path: Path, filename: str) -> Iterator[ParsedRecord]:
-    for index, row in enumerate(json_rows(path, filename)):
+    for index, (source_locator, row) in enumerate(json_rows(path, filename)):
         if not isinstance(row, dict):
             raise ValueError("JSON log rows must be objects")
-        yield record_from_row(row, str(index), SourceType.GENERIC_JSON, filename)
+        yield record_from_row(
+            row, str(index), SourceType.GENERIC_JSON, filename, source_locator=source_locator
+        )
 
 
 def logcat_records(path: Path, *, explicitly_logcat: bool) -> Iterator[ParsedRecord]:
@@ -316,7 +341,8 @@ def logcat_records(path: Path, *, explicitly_logcat: bool) -> Iterator[ParsedRec
                 raise UnsupportedArtifact("NO_LOGCAT_TIMESTAMPS_FOUND")
             data.seek(0)
 
-        for index, line in enumerate(data):
+        for line_number, line in enumerate(data, start=1):
+            index = line_number - 1
             content = line.rstrip("\r\n")
             if not content.strip() or content.startswith("---------"):
                 continue
@@ -336,6 +362,7 @@ def logcat_records(path: Path, *, explicitly_logcat: bool) -> Iterator[ParsedRec
             yield ParsedRecord(
                 str(index), SourceType.LOGCAT, event_type, tag, target, message,
                 timestamp[0] if timestamp else None, encode_payload(line),
+                source_locator=f"line:{line_number}",
             )
 
 

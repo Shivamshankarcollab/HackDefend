@@ -90,3 +90,74 @@ def test_startup_clears_preexisting_external_adjustments(client, case_path, uplo
         results = restarted.get(case_path + "/timeline", params={"use_adjusted": True}).json()
     assert all(item["adjusted_utc_timestamp_iso"] is None for item in results if item["source_type"] == "dns_log")
     assert all(item["adjusted_utc_timestamp_iso"] for item in results if item["source_type"] == "sms")
+
+
+def test_source_locator_saved_and_returned(client, case_path, upload_samples, tmp_path):
+    upload_samples(*TIMELINE_FILES)
+    jsonl = (
+        '\n'
+        '{"timestamp": "2025-07-16T08:30:00Z", "summary": "first"}\n'
+        '\n'
+        '{"timestamp": "2025-07-16T08:31:00Z", "summary": "second"}\n'
+    )
+    client.post(case_path + "/upload", files={"files": ("events.jsonl", jsonl.encode(), "application/octet-stream")})
+    assert client.post(case_path + "/parse-timeline", json={"fallback_year": 2025}).json()["parsed_events"] == 15
+    assert client.post(case_path + "/carve-deleted").json()["timeline_events_added"] == 2
+
+    events = client.get(case_path + "/timeline").json()
+    by_source = {}
+    for event in events:
+        by_source.setdefault(event["source_type"], []).append(event["source_locator"])
+    assert by_source["sms"] == ["sms:rowid:1", "sms:rowid:2"]
+    assert by_source["call_log"] == ["calls:rowid:1", "calls:rowid:2"]
+    assert by_source["dns_log"] == ["line:2", "line:3", "line:4"]
+    assert by_source["logcat"] == ["line:2", "line:3", "line:4", "line:5"]
+    assert by_source["filesystem"] == ["record:2", "record:1"]
+    assert by_source["generic_json"] == ["line:2", "line:4"]
+    assert all(locator and locator.startswith("sms:offset:") for locator in by_source["sqlite_carved"])
+    filesystem_targets = {event["source_locator"]: event["target"] for event in events if event["source_type"] == "filesystem"}
+    assert filesystem_targets == {
+        "record:1": "/storage/emulated/0/Download/invoice.pdf",
+        "record:2": "/data/user/0/com.example.store/files/state.json",
+    }
+
+    ids_before = {event["id"] for event in events}
+    assert client.post(case_path + "/parse-timeline", json={"fallback_year": 2025}).status_code == 200
+    assert {event["id"] for event in client.get(case_path + "/timeline").json()} == ids_before
+
+    with sqlite3.connect(tmp_path / "forensics.db") as connection:
+        rows = connection.execute("SELECT source_locator FROM timeline_events").fetchall()
+    assert len(rows) == 17 and all(row[0] for row in rows)
+
+
+def test_source_locator_migration_from_legacy_schema(monkeypatch, tmp_path):
+    legacy_db = tmp_path / "forensics.db"
+    monkeypatch.setenv("FORENSICS_DATA_DIR", str(tmp_path))
+    with sqlite3.connect(legacy_db) as connection:
+        connection.execute(
+            """
+            CREATE TABLE timeline_events (
+                id TEXT PRIMARY KEY NOT NULL,
+                case_id TEXT NOT NULL,
+                evidence_file_id TEXT NOT NULL,
+                source_type TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                actor TEXT NOT NULL,
+                target TEXT NOT NULL,
+                summary TEXT NOT NULL,
+                raw_timestamp TEXT,
+                detected_format TEXT NOT NULL,
+                utc_timestamp_iso TEXT,
+                ist_timestamp_iso TEXT,
+                adjusted_utc_timestamp_iso TEXT,
+                adjusted_ist_timestamp_iso TEXT,
+                anomaly_flags TEXT NOT NULL,
+                raw_payload TEXT NOT NULL
+            )
+            """
+        )
+    with TestClient(app) as client:
+        assert client.get("/api/cases").status_code == 200
+    with sqlite3.connect(legacy_db) as connection:
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(timeline_events)")}
+    assert "source_locator" in columns

@@ -57,6 +57,21 @@ PERMISSION_PROFILES = (
 MEMBER_LIMIT = 32 * 1024 * 1024
 TOTAL_LIMIT = 96 * 1024 * 1024
 SIGNATURE_ARCHIVE_LIMIT = 256 * 1024 * 1024
+MANIFEST_IDENTIFIER_ATTRS = frozenset({
+    "package", "name", "targetActivity", "parentActivityName", "backupAgent",
+    "manageSpaceActivity", "process", "taskAffinity", "sharedUserId",
+    "permission", "readPermission", "writePermission", "authorities",
+    "mimeType", "pathPattern", "pathPrefix", "path", "scheme",
+    "appComponentFactory", "zygotePreloadName", "dataExtractionRules",
+    "fullBackupContent", "networkSecurityConfig", "configChanges",
+    "resource", "label", "description", "roundIcon", "icon", "theme",
+    "requiredAccountType", "foregroundServiceType",
+})
+MANIFEST_VERSION_ATTRS = frozenset({
+    "versionName", "versionCode", "compileSdkVersion",
+    "compileSdkVersionCodename", "platformBuildVersionName",
+    "platformBuildVersionCode",
+})
 
 
 def is_text_xml(raw: bytes) -> bool:
@@ -198,6 +213,28 @@ def extract_certificates(path: Path, warnings: set[str]) -> list[Certificate]:
     ]
 
 
+def scan_manifest_iocs(manifest, plain: set[Indicator], decoded: set[DecodedIndicator]) -> None:
+    for element in manifest.iter():
+        if element.text and element.text.strip():
+            plain.update(extract_network_iocs(element.text))
+            decoded.update(decode_iocs(element.text))
+        for attr_name, attr_value in element.attrib.items():
+            if not attr_value:
+                continue
+            local_name = attr_name.removeprefix(ANDROID)
+            if local_name in MANIFEST_VERSION_ATTRS:
+                continue
+            candidate = attr_value.removeprefix("*.") if local_name == "host" else attr_value
+            if not candidate:
+                continue
+            decoded.update(decode_iocs(candidate))
+            found = extract_network_iocs(candidate)
+            if local_name in MANIFEST_IDENTIFIER_ATTRS:
+                plain.update(item for item in found if item.ioc_type in {"url", "ip"})
+            else:
+                plain.update(found)
+
+
 def monitored_member(info: ZipInfo) -> bool:
     name = info.filename
     return not info.is_dir() and (
@@ -252,6 +289,7 @@ def analyze_apk(path: Path, evidence: EvidenceFile) -> ApkAnalysis:
                 manifest = parsed_xml(raw_manifest)
                 if manifest is None or manifest.tag != "manifest":
                     raise ArtifactError("INVALID_ANDROID_MANIFEST")
+                scan_manifest_iocs(manifest, plain, decoded)
             except ArtifactError:
                 raise
             except Exception as exc:

@@ -15,11 +15,13 @@ def upsert_event(connection: sqlite3.Connection, event: TimelineEvent) -> None:
         INSERT INTO timeline_events (
             id, case_id, evidence_file_id, source_type, event_type, actor, target,
             summary, raw_timestamp, detected_format, utc_timestamp_iso, ist_timestamp_iso,
-            adjusted_utc_timestamp_iso, adjusted_ist_timestamp_iso, anomaly_flags, raw_payload
+            adjusted_utc_timestamp_iso, adjusted_ist_timestamp_iso, anomaly_flags, raw_payload,
+            source_locator
         ) VALUES (
             :id, :case_id, :evidence_file_id, :source_type, :event_type, :actor, :target,
             :summary, :raw_timestamp, :detected_format, :utc_timestamp_iso, :ist_timestamp_iso,
-            :adjusted_utc_timestamp_iso, :adjusted_ist_timestamp_iso, :anomaly_flags, :raw_payload
+            :adjusted_utc_timestamp_iso, :adjusted_ist_timestamp_iso, :anomaly_flags, :raw_payload,
+            :source_locator
         )
         ON CONFLICT(id) DO UPDATE SET
             detected_format = excluded.detected_format,
@@ -27,7 +29,8 @@ def upsert_event(connection: sqlite3.Connection, event: TimelineEvent) -> None:
             ist_timestamp_iso = excluded.ist_timestamp_iso,
             adjusted_utc_timestamp_iso = excluded.adjusted_utc_timestamp_iso,
             adjusted_ist_timestamp_iso = excluded.adjusted_ist_timestamp_iso,
-            anomaly_flags = excluded.anomaly_flags
+            anomaly_flags = excluded.anomaly_flags,
+            source_locator = excluded.source_locator
         """,
         fields,
     )

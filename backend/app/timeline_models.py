@@ -95,6 +95,7 @@ class TimelineEvent(EvidenceTrust):
     adjusted_ist_timestamp_iso: str | None
     anomaly_flags: list[Anomaly]
     raw_payload: str
+    source_locator: str | None = None
 
 
 class ArtifactParseResult(EvidenceTrust):

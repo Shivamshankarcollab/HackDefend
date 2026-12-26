@@ -90,6 +90,7 @@ def normalize_record(
         adjusted_ist_timestamp_iso=adjusted_ist,
         anomaly_flags=flags,
         raw_payload=entry.raw_payload,
+        source_locator=entry.source_locator,
     )
 
 

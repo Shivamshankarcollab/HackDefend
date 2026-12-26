@@ -54,7 +54,8 @@ CREATE TABLE IF NOT EXISTS timeline_events (
     adjusted_utc_timestamp_iso TEXT,
     adjusted_ist_timestamp_iso TEXT,
     anomaly_flags TEXT NOT NULL,
-    raw_payload TEXT NOT NULL
+    raw_payload TEXT NOT NULL,
+    source_locator TEXT
 );
 
 CREATE TABLE IF NOT EXISTS case_time_settings (
@@ -135,6 +136,18 @@ class Database:
         with self.connect() as connection:
             connection.execute("PRAGMA journal_mode = WAL")
             connection.executescript(f"BEGIN IMMEDIATE;\n{SCHEMA}\nCOMMIT;")
+            columns = {
+                row["name"]
+                for row in connection.execute("PRAGMA table_info(timeline_events)")
+            }
+            if "source_locator" not in columns:
+                connection.execute("BEGIN IMMEDIATE")
+                try:
+                    connection.execute("ALTER TABLE timeline_events ADD COLUMN source_locator TEXT")
+                    connection.execute("COMMIT")
+                except Exception:
+                    connection.execute("ROLLBACK")
+                    raise
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:

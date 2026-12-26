@@ -120,6 +120,11 @@ def add_carved_events(
             raw_payload=json.dumps(
                 artifact.model_dump(mode="json", exclude={"trusted", "evidence_integrity_status"})
             ),
+            source_locator=(
+                f"{artifact.source_table_hint}:offset:{artifact.byte_offset}"
+                if artifact.source_table_hint
+                else f"offset:{artifact.byte_offset}"
+            ),
         ))
         inserted += 1
     return inserted
