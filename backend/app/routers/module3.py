@@ -3,8 +3,15 @@ from uuid import UUID
 from fastapi import APIRouter
 
 from .. import module3_repository
-from ..module3_models import ApkAnalysis, ApkAnalysisReport, AttributionReport, CarvingReport, RecoveredArtifact
-from ..services import apk_analyzer, evidence_analysis
+from ..module3_models import (
+    ApkAnalysis,
+    ApkAnalysisReport,
+    AttackStoryReport,
+    AttributionReport,
+    CarvingReport,
+    RecoveredArtifact,
+)
+from ..services import apk_analyzer, attack_story, evidence_analysis
 from .cases import ActorHeader, CaseDatabase, StorageRoot, require_case
 
 
@@ -52,3 +59,10 @@ def apk_attribution(case_id: UUID, database: CaseDatabase) -> AttributionReport:
     with database.connect() as connection:
         require_case(connection, case_id)
         return apk_analyzer.attribution(case_id, module3_repository.list_apks(connection, case_id))
+
+
+@router.get("/attack-story")
+def get_attack_story(case_id: UUID, database: CaseDatabase) -> AttackStoryReport:
+    with database.connect() as connection:
+        require_case(connection, case_id)
+        return attack_story.build_story(connection, case_id)

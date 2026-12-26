@@ -4,7 +4,7 @@
 - **Name:** HackDefend
 - **Problem statement:** "Mobile Evidence Timeline Generator & APK Security, Spyware and Infrastructure Analysis"
 - **Rule:** Do not rebuild or restructure the existing project. Build forward from the current codebase.
-- **Snapshot date:** 2026-12-26 (Phase 1 updates completed after `eb0f14a`; `aapt2`/`apksigner` verification still pending user approval to install).
+- **Snapshot date:** 2026-12-26 (Domain noise fix and Phase 2 attack story complete; `aapt2`/`apksigner` installation deferred by user).
 
 ## Non-Negotiable Rules
 - No hardcoded results in the app.
@@ -16,7 +16,9 @@
 ## Repository State & Git History
 - `3882e56` — `chore: baseline existing project`
 - `eb0f14a` — `fix: establish HackDefend phase 1 evidence safeguards` (21 files changed, +499 / -55)
-- Next commit (`HEAD` after this handoff update): Phase 1 completion commit (`.gitignore`, `backend/app/database.py`, `backend/app/timeline_models.py`, `backend/app/timeline_repository.py`, `backend/app/services/timeline.py`, `backend/app/services/timeline_parsers.py`, `backend/app/services/evidence_analysis.py`, `backend/app/services/apk_analyzer.py`, `tests/test_apks.py`, `tests/test_timeline.py`, `HANDOFF.md`).
+- `b1c7814` — `feat: complete phase 1 real APK checks and source locators` (11 files changed, +411 / -19)
+- `a7dfd66` — `fix: skip binary media and separate bundled APK addresses` (5 files changed, +134 / -17)
+- Next commit (`HEAD` after this handoff update): Phase 2 attack story and consistent synthetic data (`backend/app/module3_models.py`, `backend/app/routers/module3.py`, `backend/app/services/attack_story.py`, `sample_data/generate_sample_dump.py`, `tests/test_attack_story.py`, `HANDOFF.md`).
 - `backend/forensics.db` and `backend/storage/` do not currently exist (no persisted local runtime DB/uploads in the workspace).
 
 ### Layout
@@ -39,7 +41,8 @@
 - `backend/app/services/timeline.py` — Per-artifact savepoint parsing, clock-skew application, and `update_skew()`.
 - `backend/app/services/sqlite_carver.py` — Freelist, unallocated b-tree gap, and freeblock carving; live-row exclusion; URL/phone/epoch extraction; confidence threshold `HIGH_CONFIDENCE = 0.85`.
 - `backend/app/services/deobfuscator.py` — Plain network IOC extraction (URL/IPv4/domain with allowlist) and hex/Base64 decoding.
-- `backend/app/services/apk_analyzer.py` — ZIP inspection, manifest parsing (text XML fallback or `AXMLPrinter`), `DEX` / `ARSCParser` / XML string extraction with fallback warnings, certificate extraction via `APK(..., skip_analysis=True)` (v3.1/v3/v2 + v1 JAR names), risk scoring (capped at 100), and multi-APK attribution links/clusters.
+- `backend/app/services/apk_analyzer.py` — ZIP inspection (skips binary media suffixes), manifest parsing + `scan_manifest_iocs()`, `DEX` / `ARSCParser` / XML string extraction with fallback warnings, `source_file` on every address, separation of code/manifest (`extracted_iocs`/`deobfuscated_iocs`) from bundled data (`bundled_iocs`/`bundled_deobfuscated_iocs`), certificate extraction via `APK(..., skip_analysis=True)`, risk scoring (code/manifest only, capped at 100), and multi-APK attribution links/clusters (code/manifest only).
+- `backend/app/services/attack_story.py` — Dynamically joins `timeline_events`, `apk_analyses`, and `evidence_files` into a 7-stage attack story (`sms_link`, `dns_lookup`, `app_install`, `app_launch`, `apk_permissions`, `later_otp`, `data_transmission`), citing `source_file` and `source_locator` and marking steps `"recorded"` or `"not confirmed"`. Excludes bundled-data addresses and never claims data was sent without a matching `network_log` event.
 - `backend/app/services/evidence_analysis.py` — Orchestrates hash-verified snapshot carving and APK analysis, recording snapshot integrity failures.
 - `backend/requirements.txt` — `fastapi`, `uvicorn`, `pydantic`, `python-multipart`, `tzdata`, `androguard>=4.1.3,<5`, `cryptography>=46`, `defusedxml`, `loguru`. (No `streamlit` or PDF library installed yet.)
 - `backend/requirements-dev.txt` — `-r requirements.txt`, `pytest>=8,<10`, `starlette>=1.1,<2`, `httpx2>=2,<3`.
@@ -50,7 +53,7 @@
 - `sample_data/real_apks/` — Gitignored (explicitly listed in `.gitignore`) real open-source F-Droid APKs verified against official `https://f-droid.org/repo/index-v2.json` (which itself matched `entry.json` SHA-256 `6fb4a8ad167e4279d4aba41fb09e58db11fe513c77b00680b68f6d061a2032ff`). Never installed or executed.
 - `tests/` — `conftest.py`, `test_apks.py`, `test_cases.py`, `test_provenance.py`, `test_timeline.py`.
 
-### Existing API Endpoints (15 total)
+### Existing API Endpoints (16 total)
 - `POST /api/cases` (201)
 - `GET /api/cases`
 - `POST /api/cases/{case_id}/upload` (201)
@@ -66,6 +69,7 @@
 - `POST /api/cases/{case_id}/analyze-apks`
 - `GET /api/cases/{case_id}/apks`
 - `GET /api/cases/{case_id}/apk-attribution`
+- `GET /api/cases/{case_id}/attack-story`
 
 ### Local Environment & Tooling
 - Python in `.venv`: `3.14.2` (system `python` and `pytest` are not on `PATH`; use `.venv/bin/python` and `.venv/bin/pytest`).
@@ -83,64 +87,15 @@
 | Currency | `org.billthefarmer.currency` | `1.58` | `https://f-droid.org/repo/org.billthefarmer.currency_158.apk` | `624523` | `fb2583289e09bea7f1c8c3ed742db3a118769f7dc9df312adcb88a3d198a21aa` |
 | URLCheck | `com.trianguloy.urlchecker` | `3.5` | `https://f-droid.org/repo/com.trianguloy.urlchecker_47.apk` | `1188565` | `ddcbf344519bff30db9550d16f37104150b816ed401f95370d551f183a9e5520` |
 
-### Real APK Analyzer Results vs. F-Droid Index Metadata
-All 3 real APKs used the normal binary parser (`fallback=no`, `warnings=[]`). Package name, permission count, and signer certificate SHA-256 matched F-Droid's official `index-v2.json`. Independent verification with `aapt2` and `apksigner` is **not yet run** because those tools are not installed (awaiting user approval before installing).
+### Real APK Domain Noise Fix (Before vs. After, commit `a7dfd66`)
+| APK | Before (unique domains) | After (code/manifest) | After (bundled data) | After (total unique) | Risk Score Before -> After |
+| --- | --- | --- | --- | --- | --- |
+| `com.dosse.speedtest_9.apk` | `1` | `0` | `1` | `1` | `10` -> `0` |
+| `org.billthefarmer.currency_158.apk` | `14` (8 PNG noise) | `1` (`www.ecb.europa.eu`) | `6` | `6` | `10` -> `10` |
+| `com.trianguloy.urlchecker_47.apk` | `203` (3 PNG noise) | `43` | `165` | `200` | `10` -> `10` |
 
-- **`com.dosse.speedtest_9.apk` (LibreSpeed):** `package=com.dosse.speedtest`, `permissions=1`, `cert_sha256=['525e13734a78adb326d9bfd007ce2c1d995dac8d4950082ce16960fa31909122']`, `domains=['librespeed.org']`, `risk_score=10`, `warnings=[]`, `fallback=no`.
-- **`org.billthefarmer.currency_158.apk` (Currency):** `package=org.billthefarmer.currency`, `permissions=2`, `cert_sha256=['37f8db7b7ec9e6666c75994198d97fca7d25ae9e4cf32cd8032cf552b0de12d5']`, `domains=['3.bg', 'billthefarmer.github.io', 'c.id', 'd.uf', 'github.com', 'jp.ex', 'k4.lc', 'o.gb', 'rnl.rc', 'www.ecb.europa.eu', 'www.ecb.int', 'www.gesmes.org', 'www.gnu.org', 'x.wa']`, `risk_score=10`, `warnings=[]`, `fallback=no`. Note: short 2-letter-TLD entries such as `rnl.rc` (`res/BR.png`), `d.uf`/`o.gb` (`res/Gd.png`), and `c.id`/`x.wa` (`res/tk.png`) are noise from scanning binary PNG files under `res/` as text.
-- **`com.trianguloy.urlchecker_47.apk` (URLCheck):** `package=com.trianguloy.urlchecker`, `permissions=1`, `cert_sha256=['93d79b1e72d5a6b0bc6811b9bc0a83181c3510d58c11571140ff3f8a63f22174']`, `domains=[... ClearURLs rules, intent-filter hosts, and URL utility references ...]`, `risk_score=10`, `warnings=[]`, `fallback=no`. (Full domain list printed in pytest output below.)
-
-## Test Results (Actual Output)
-
-### `.venv/bin/pytest -v -ra -s`
-Exit code: `0` (`21 passed in 0.73s`)
-
-```text
-============================= test session starts ==============================
-platform darwin -- Python 3.14.2, pytest-9.2.0, pluggy-1.7.0 -- /Users/shivamshankar/Documents/SEM_3/PROJECT/phoneee/.venv/bin/python
-cachedir: .pytest_cache
-rootdir: /Users/shivamshankar/Documents/SEM_3/PROJECT/phoneee
-configfile: pytest.ini
-testpaths: tests
-plugins: anyio-4.16.0
-collecting ... collected 21 items
-
-tests/test_apks.py::test_generated_apk_analysis /private/var/folders/nc/j5lrb3mn0_sdn3hn8vq01wch0000gn/T/pytest-of-shivamshankar/pytest-6/sample-dump0/sms_calls.db
-/private/var/folders/nc/j5lrb3mn0_sdn3hn8vq01wch0000gn/T/pytest-of-shivamshankar/pytest-6/sample-dump0/dns_logs.csv
-/private/var/folders/nc/j5lrb3mn0_sdn3hn8vq01wch0000gn/T/pytest-of-shivamshankar/pytest-6/sample-dump0/logcat.txt
-/private/var/folders/nc/j5lrb3mn0_sdn3hn8vq01wch0000gn/T/pytest-of-shivamshankar/pytest-6/sample-dump0/filesystem_meta.json
-/private/var/folders/nc/j5lrb3mn0_sdn3hn8vq01wch0000gn/T/pytest-of-shivamshankar/pytest-6/sample-dump0/FakeBank_Update.apk
-/private/var/folders/nc/j5lrb3mn0_sdn3hn8vq01wch0000gn/T/pytest-of-shivamshankar/pytest-6/sample-dump0/System_Helper.apk
-Synthetic FakeBank Update: warnings=['MANIFEST_TEXT_XML_FALLBACK']
-Synthetic System Helper: warnings=['MANIFEST_TEXT_XML_FALLBACK']
-PASSED
-tests/test_apks.py::test_truncated_apk_is_reported Synthetic truncated APK: INVALID_OR_UNREADABLE_APK_ZIP
-PASSED
-tests/test_apks.py::test_manifest_addresses_are_scanned PASSED
-tests/test_apks.py::test_real_apk_analysis[com.dosse.speedtest_9.apk] com.dosse.speedtest_9.apk: analyzed; fallback=no; package=com.dosse.speedtest; permissions=1; cert_sha256=['525e13734a78adb326d9bfd007ce2c1d995dac8d4950082ce16960fa31909122']; domains=['librespeed.org']; risk_score=10; warnings=[]
-PASSED
-tests/test_apks.py::test_real_apk_analysis[com.trianguloy.urlchecker_47.apk] com.trianguloy.urlchecker_47.apk: analyzed; fallback=no; package=com.trianguloy.urlchecker; permissions=1; cert_sha256=['93d79b1e72d5a6b0bc6811b9bc0a83181c3510d58c11571140ff3f8a63f22174']; domains=['13unshorten.me', '80000hours.org', '9gag.com', 'academic.oup.com', 'accounts.firefox.com', 'adform.net', 'admitad.com', 'agata88.com', 'aktualne.cz', 'alabout.com', 'allegro.pl', 'allrecipes.com', 'anonym.to', 'anshorten.me', 'app.adjust.com', 'apple.com', 'apt.izzysoft.de', 'argos.co.uk', 'artefact.com', 'autoplus.fr', 'awin1.com', 'awstrack.me', 'backcountry.com', 'bahn.de', 'bestbuy.com', 'bigfishgames.com', 'bilibili.com', 'billiger.de', 'bit.ly', 'bloculus.com', 'boredpanda.com', 'button.like.co', 'cafepedagogique.net', 'cc.loginfra.com', 'ccbill.com', 'cell.com', 'ceneo.pl', 'change.org', 'cnbc.com', 'curseforge.com', 'dailycodingproblem.com', 'deeplearning.ai', 'deviantart.com', 'diepresse.com', 'digidip.net', 'disq.us', 'docs.clearurls.xyz', 'dpbolvw.net', 'e.com', 'eddrit.com', 'effiliation.com', 'eonline.com', 'epicgames.com', 'etsy.com', 'europe1.fr', 'exactag.com', 'f-droid.org', 'faei.cz', 'farside.link', 'fiverr.com', 'flexlinkspro.com', 'forbes.com', 'gamespot.com', 'gate.sc', 'getpocket.com', 'giphy.com', 'github.com', 'gle.com', 'gog.com', 'goodreads.com', 'govdelivery.com', 'healio.com', 'hlserve.com', 'href.li', 'hs.fi', 'humblebundle.com', 'i.redd.it', 'i.reddit.com', 'idealo-partner.com', 'idealo.de', 'imdb.com', 'imgsrc.ru', 'instagram.com', 'iprima.cz', 'kahoot.it', 'l.go', 'like.co', 'linksynergy.com', 'live.bilibili.com', 'm.bilibili.com', 'm.instagram.com', 'm.youtube.com', 'magento.com', 'mailpanion.com', 'mailtrack.io', 'marketscreener.com', 'medium.com', 'meetup.com', 'messenger.com', 'metro.co.uk', 'mobile.twitter.com', 'mobile.x.com', 'moosejaw.com', 'mozaws.net', 'mozgcp.net', 'mozilla.org', 'mozillazine.org', 'mysku.ru', 'net-parade.it', 'netflix.com', 'newsletter.lidl.com', 'newyorker.com', 'nitter.net', 'nordwolle.com', 'norml.org', 'nova.cz', 'novinky.cz', 'nypost.com', 'nytimes.com', 'office-partner.de', 'old.reddit.com', 'onet.pl', 'ozon.ru', 'pantip.com', 'partner-ads.com', 'pic.twitter.com', 'pic.x.com', 'preview.redd.it', 'prvnizpravy.cz', 'raw.githubusercontent.com', 're.com', 'readdc.com', 'realtor.com', 'reddit.com', 'redfin.com', 'respekt.cz', 'reuters.com', 'roblox.com', 'rules2.clearurls.xyz', 'rutracker.org', 'seznamzpravy.cz', 'shutterstock.com', 'site.com', 'site2.com', 'site3.com', 'skimresources.com', 'smartredirect.de', 'snapchat.com', 'song.link', 'space.bilibili.com', 'spotify.com', 'srvtrck.com', 'support.mozilla.org', 'swp.de', 't.umblr.com', 'taobao.com', 'tb.cn', 'tchibo.de', 'telekom.de', 'teletrader.com', 'theguardian.com', 'thetimes.co.uk', 'thunderbird.net', 'tiktok.com', 'tmall.com', 'tokopedia.com', 'tradedoubler.com', 'triangularapps.blogspot.com', 'trianguloy.github.io', 'twitter.com', 'u81ic.se', 'unshorten.me', 'viglink.com', 'virustotal.com', 'vitamix.com', 'vk.com', 'vm.tiktok.com', 'walmart.com', 'webgains.com', 'wikipedia.org', 'wired.com', 'wkorea.com', 'woot.com', 'wps.com', 'www.instagram.com', 'www.medium.com', 'www.reddit.com', 'www.tiktok.com', 'www.twitter.com', 'www.virustotal.com', 'www.wikipedia.org', 'www.x.com', 'www.youtube.com', 'x.com', 'xiaohongshu.com', 'yewtu.be', 'yle.fi', 'youku.com', 'youtu.be', 'youtube.com', 'z.gn', 'zillow.com', 'zoho.com']; risk_score=10; warnings=[]
-PASSED
-tests/test_apks.py::test_real_apk_analysis[org.billthefarmer.currency_158.apk] org.billthefarmer.currency_158.apk: analyzed; fallback=no; package=org.billthefarmer.currency; permissions=2; cert_sha256=['37f8db7b7ec9e6666c75994198d97fca7d25ae9e4cf32cd8032cf552b0de12d5']; domains=['3.bg', 'billthefarmer.github.io', 'c.id', 'd.uf', 'github.com', 'jp.ex', 'k4.lc', 'o.gb', 'rnl.rc', 'www.ecb.europa.eu', 'www.ecb.int', 'www.gesmes.org', 'www.gnu.org', 'x.wa']; risk_score=10; warnings=[]
-PASSED
-tests/test_cases.py::test_api_title PASSED
-tests/test_cases.py::test_upload_and_verification PASSED
-tests/test_provenance.py::test_all_derived_results_follow_evidence_integrity[explicit] PASSED
-tests/test_provenance.py::test_all_derived_results_follow_evidence_integrity[snapshot] PASSED
-tests/test_timeline.py::test_phone_clock_skew[False] PASSED
-tests/test_timeline.py::test_phone_clock_skew[True] PASSED
-tests/test_timeline.py::test_phone_clock_provenance_policy[sqlite_carved-SMS-True] PASSED
-tests/test_timeline.py::test_phone_clock_provenance_policy[sqlite_carved-None-False] PASSED
-tests/test_timeline.py::test_phone_clock_provenance_policy[sqlite_carved-dns-False] PASSED
-tests/test_timeline.py::test_phone_clock_provenance_policy[network_log-None-False] PASSED
-tests/test_timeline.py::test_phone_clock_provenance_policy[generic_json-None-False] PASSED
-tests/test_timeline.py::test_phone_clock_provenance_policy[browser-None-True] PASSED
-tests/test_timeline.py::test_startup_clears_preexisting_external_adjustments PASSED
-tests/test_timeline.py::test_source_locator_saved_and_returned PASSED
-tests/test_timeline.py::test_source_locator_migration_from_legacy_schema PASSED
-
-============================== 21 passed in 0.73s ==============================
-```
+### Latest Test Run
+`.venv/bin/pytest -v -ra -s`: **`26 passed in 0.89s`** (0 failed, 0 skipped). Includes `test_binary_media_skipped_and_bundled_addresses_isolated`, `test_manifest_addresses_are_scanned`, 3 real F-Droid APK tests (`fallback=no`, `warnings=[]`), `test_source_locator_saved_and_returned`, `test_source_locator_migration_from_legacy_schema`, and 4 `test_attack_story.py` tests.
 
 ## Phase 1 Verification & Discrepancies Found
 
@@ -174,7 +129,7 @@ tests/test_timeline.py::test_source_locator_migration_from_legacy_schema PASSED
    - `streamlit` and PDF export libraries are not in `backend/requirements.txt` or `.venv`.
 
 ## Remaining Plan
-- **Finish Phase 1:** After user approves installing `openjdk` + `android-commandlinetools` / `build-tools`, cross-check the 3 real APKs' package name, permissions, and signer certificate SHA-256 with `aapt2` and `apksigner`.
-- **Phase 2:** Join timeline and APK analysis into an "attack story" (SMS link, install, permission, later OTP). Each step must point to its source file and row (`source_locator`) and be marked `"recorded"` or `"not confirmed"`.
+- **Phase 1 note:** `aapt2`/`apksigner` installation was deferred by the user; F-Droid `index-v2.json` corroborates package name, permission count, and signer SHA-256 for all 3 real APKs.
+- **Phase 2:** **Done** (`GET /api/cases/{case_id}/attack-story`, consistent synthetic fixtures using `sync-update.demo-lab.example` and `test.forensics.bankupdate`).
 - **Phase 3:** Build a Streamlit UI using the existing endpoints: upload, timeline, APK findings, attack story, and link graph. **No blue or neon colors.**
 - **Phase 4:** For each flag show why suspicious, possible innocent reason, and next check. Add PDF report and IOC CSV export.

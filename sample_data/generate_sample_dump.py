@@ -22,7 +22,9 @@ from cryptography.x509.oid import NameOID
 
 DEMO_DIR = Path(__file__).resolve().parent / "demo_case"
 BASE_TIME = datetime(2025, 7, 16, 8, 0, tzinfo=timezone.utc)
-SYNTHETIC_C2 = "http://c2-drop.evil-ops.net/exfil"
+SYNTHETIC_DOMAIN = "sync-update.demo-lab.example"
+SYNTHETIC_URL = f"http://{SYNTHETIC_DOMAIN}/update"
+BANK_PACKAGE = "test.forensics.bankupdate"
 
 
 def device_epoch_ms(minutes: int) -> int:
@@ -51,7 +53,7 @@ def write_device_db(path: Path) -> None:
             "INSERT INTO sms VALUES (?, ?, ?, ?, ?, ?, ?)",
             [
                 (1, "+12025550127", device_epoch_ms(0), device_epoch_ms(0), 1,
-                 "Example Bank: payment of INR 650.00 at Station Cafe.", 1),
+                 f"Example Bank notice: verify your app update at {SYNTHETIC_URL}", 1),
                 (2, "+12025550109", device_epoch_ms(8), None, 2,
                  "Can you call me after the meeting?", 1),
             ],
@@ -70,10 +72,10 @@ def write_device_db(path: Path) -> None:
             [
                 (3, "+12025550127", device_epoch_ms(15), None, 1,
                  f"Deleted bank OTP 729314; timestamp={device_epoch_ms(15)}; "
-                 f"URL {SYNTHETIC_C2}; phone +12025550127", 1),
+                 f"URL {SYNTHETIC_URL}; phone +12025550127", 1),
                 (4, "+12025550148", device_epoch_ms(17), None, 1,
                  f"Deleted SMS follow-up; timestamp={device_epoch_ms(17)}; "
-                 f"URL {SYNTHETIC_C2}; phone +12025550148", 1),
+                 f"URL {SYNTHETIC_URL}; phone +12025550148", 1),
             ],
         )
         db.commit()
@@ -89,7 +91,7 @@ def write_dns(path: Path) -> None:
                 ("2025-07-16T08:02:11Z", "192.0.2.42", "198.51.100.53",
                  "updates.android.example", "A", "NOERROR"),
                 ("2025-07-16T08:04:20Z", "192.0.2.42", "198.51.100.53",
-                 "sync-gateway.c2-lab.example", "A", "NOERROR"),
+                 SYNTHETIC_DOMAIN, "A", "NOERROR"),
                 ("2025-07-16T08:06:34Z", "192.0.2.42", "198.51.100.53",
                  "connectivity.android.example", "AAAA", "NOERROR"),
             ]
@@ -99,12 +101,13 @@ def write_dns(path: Path) -> None:
 def write_logcat(path: Path) -> None:
     path.write_text(
         "--------- beginning of main\n"
-        "07-16 08:00:00.000  1451  1518 I ActivityTaskManager: "
-        "START u0 {act=android.intent.action.MAIN cmp=com.example.store/.MainActivity}\n"
-        "07-16 08:10:00.000   872   930 I ConnectivityService: Default network available\n"
-        "07-16 11:10:00.000  1451  1518 I ActivityTaskManager: "
-        "Displayed com.example.store/.MainActivity: +139ms\n"
-        "07-16 11:11:00.000   872   930 I ConnectivityService: Validated network\n",
+        f"07-16 08:07:00.000  1102  1140 I PackageManager: "
+        f"Installing package {BANK_PACKAGE} from {SYNTHETIC_URL}\n"
+        f"07-16 08:15:00.000  1451  1518 I ActivityTaskManager: "
+        f"START u0 {{act=android.intent.action.MAIN cmp={BANK_PACKAGE}/.MainActivity}}\n"
+        f"07-16 11:15:00.000  1451  1518 I ActivityTaskManager: "
+        f"Displayed {BANK_PACKAGE}/.MainActivity: +139ms\n"
+        "07-16 11:16:00.000   872   930 I ConnectivityService: Validated network\n",
         encoding="utf-8",
     )
 
@@ -192,7 +195,7 @@ def digest_line(data: bytes) -> bytes:
 def write_apk(path: Path, signer: tuple[rsa.RSAPrivateKey, x509.Certificate], *, bank: bool) -> None:
     key, certificate = signer
     name = "FakeBank Update" if bank else "System Helper"
-    package = "test.forensics.bankupdate" if bank else "test.forensics.systemhelper"
+    package = BANK_PACKAGE if bank else "test.forensics.systemhelper"
     permissions = ["READ_SMS", "INTERNET", "RECEIVE_BOOT_COMPLETED"]
     if bank:
         permissions.append("RECEIVE_SMS")
@@ -214,7 +217,7 @@ def write_apk(path: Path, signer: tuple[rsa.RSAPrivateKey, x509.Certificate], *,
     </application>
 </manifest>
 """
-    url_token = base64.b64encode(SYNTHETIC_C2.encode()).decode() if bank else SYNTHETIC_C2
+    url_token = base64.b64encode(SYNTHETIC_URL.encode()).decode() if bank else SYNTHETIC_URL
     members = {
         "AndroidManifest.xml": manifest.encode(),
         "classes.dex": string_only_dex([url_token, "https://www.google.com/", "Demo forensics fixture"]),

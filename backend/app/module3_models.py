@@ -138,3 +138,37 @@ class ApkAnalysisReport(BaseModel):
     files: list[EvidenceAnalysisResult]
     analyses: list[ApkAnalysis]
     attribution: AttributionReport
+
+
+class StoryStep(BaseModel):
+    order: int
+    stage: Literal[
+        "sms_link",
+        "dns_lookup",
+        "app_install",
+        "app_launch",
+        "apk_permissions",
+        "later_otp",
+        "data_transmission",
+    ]
+    title: str
+    status: Literal["recorded", "not confirmed"]
+    timestamp_utc: str | None = None
+    timestamp_ist: str | None = None
+    source_file: str | None = None
+    source_locator: str | None = None
+    evidence_file_id: UUID | None = None
+    event_id: UUID | None = None
+    matched_domain: str | None = None
+    matched_package: str | None = None
+    trusted: bool | None = None
+    details: str
+
+
+class AttackStoryReport(BaseModel):
+    case_id: UUID
+    trusted: bool
+    matched_packages: list[str]
+    matched_domains: list[str]
+    steps: list[StoryStep]
+    notes: list[str]
